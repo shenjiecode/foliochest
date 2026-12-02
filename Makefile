@@ -10,8 +10,15 @@ build: web
 package: web
 	go run ./tools/package
 
+# macOS 主机构建 .app/.dmg；其他主机构建 Windows NSIS 与 Linux DEB/RPM。
+ifeq ($(shell uname -s),Darwin)
+INSTALLER_TARGETS := darwin/arm64,darwin/amd64
+else
+INSTALLER_TARGETS := windows/amd64,linux/amd64,linux/arm64
+endif
+
 installers: web
-	go run ./tools/package -installers -windows-x86
+	go run ./tools/package -installers -targets $(INSTALLER_TARGETS)
 
 test: web
 	npm --prefix web test

@@ -1,10 +1,19 @@
 资料匣 · FolioChest 安装版（开发原型）
 
 Windows
-  x64 对应 amd64；x86 为实验性 32 位构建。
+  仅提供 x64（amd64），32 位已停止分发。
   双击 setup.exe 安装到当前用户的 LocalAppData/Programs/FolioChest（无需管理员权限）。
-  x86 与 x64 切换前请先卸载旧版。
   安装前请核对来源与 SHA-256（当前未做代码签名）；升级/卸载前请在网页退出资料匣。
+
+macOS
+  dmg 内含 FolioChest.app：Apple Silicon 选 arm64，Intel 选 amd64。
+  打开 .dmg，将 FolioChest.app 拖入 Applications 后启动。
+  安装包当前未做代码签名，被 Gatekeeper 拦截时在终端执行一次：
+    xattr -dr com.apple.quarantine "/Applications/FolioChest.app"
+  命令行版与应用版也可通过 Homebrew 安装：
+    brew install shenjiecode/tap/foliochest
+    brew install --cask --no-quarantine shenjiecode/tap/foliochest
+  升级前请在网页退出资料匣。
 
 Linux
   Debian/Ubuntu：sudo apt install ./foliochest-<版本>-linux-<架构>.deb

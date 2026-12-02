@@ -1,4 +1,5 @@
-// Command package builds portable distributions. It never starts the application.
+// Command package builds portable distributions and Homebrew tap files.
+// It never starts the application.
 package main
 
 import (
@@ -184,13 +185,60 @@ func archive(dir, output string, windows bool) error {
 	}
 	return gzipErr
 }
+
+type target struct{ os, arch string }
+
+func (t target) String() string { return t.os + "/" + t.arch }
+
+// allTargets is the supported matrix. Windows 32-bit (386) is no longer built.
+var allTargets = []target{{"windows", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"darwin", "amd64"}}
+
+// parseTargets validates the -targets flag. The empty spec selects all five
+// targets; anything outside the matrix fails closed.
+func parseTargets(spec string) ([]target, error) {
+	if strings.TrimSpace(spec) == "" {
+		return append([]target(nil), allTargets...), nil
+	}
+	seen := map[target]bool{}
+	var targets []target
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		matched := false
+		for _, t := range allTargets {
+			if part != t.String() {
+				continue
+			}
+			if seen[t] {
+				return nil, fmt.Errorf("重复目标 %q", part)
+			}
+			seen[t] = true
+			targets = append(targets, t)
+			matched = true
+			break
+		}
+		if !matched {
+			return nil, fmt.Errorf("不支持的目标 %q；可用目标：windows/amd64, linux/amd64, linux/arm64, darwin/arm64, darwin/amd64", part)
+		}
+	}
+	return targets, nil
+}
+
 func run() error {
 	version := flag.String("version", buildinfo.Version, "package and application version")
-	withInstallers := flag.Bool("installers", false, "also build NSIS Windows installers and nFPM DEB/RPM packages")
-	windowsX86 := flag.Bool("windows-x86", false, "include experimental Windows 32-bit packages")
+	withInstallers := flag.Bool("installers", false, "also build platform installers: NSIS/nFPM for Windows/Linux, .app/.dmg for darwin (macOS host only)")
+	targetsSpec := flag.String("targets", "", "comma-separated os/arch subset of windows/amd64,linux/amd64,linux/arm64,darwin/arm64,darwin/amd64 (default: all)")
+	renderDir := flag.String("render-homebrew", "", "render Homebrew Formula/Cask into this directory and exit (no binaries are built)")
+	checksums := flag.String("checksums", "", "release SHA256SUMS manifest required by -render-homebrew")
 	flag.Parse()
 	if !regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`).MatchString(*version) {
 		return fmt.Errorf("invalid version")
+	}
+	if *renderDir != "" {
+		return renderHomebrew(*renderDir, *version, *checksums)
+	}
+	targets, err := parseTargets(*targetsSpec)
+	if err != nil {
+		return err
 	}
 	if _, err := os.Stat("web/dist/index.html"); err != nil {
 		return fmt.Errorf("先运行 npm --prefix web ci && npm --prefix web run build")
@@ -208,10 +256,6 @@ func run() error {
 		return err
 	}
 	checksum := strings.Builder{}
-	targets := []struct{ os, arch string }{{"windows", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}}
-	if *windowsX86 {
-		targets = append(targets, struct{ os, arch string }{"windows", "386"})
-	}
 	for _, target := range targets {
 		name := "foliochest-" + *version + "-" + target.os + "-" + target.arch
 		dir := filepath.Join(work, name)
@@ -274,7 +318,13 @@ func run() error {
 		}
 		outputs := []string{output}
 		if *withInstallers {
-			additional, e := buildInstallers(dir, name, target.os, target.arch, *version)
+			var additional []string
+			var e error
+			if target.os == "darwin" {
+				additional, e = buildMacOSBundle(dir, name, target.arch, *version)
+			} else {
+				additional, e = buildInstallers(dir, name, target.os, target.arch, *version)
+			}
 			if e != nil {
 				return e
 			}

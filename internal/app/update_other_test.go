@@ -8,6 +8,24 @@ import (
 	"testing"
 )
 
+func TestDarwinInstallerUsesOpenWithoutShell(t *testing.T) {
+	cmd, err := darwinInstallerCommand("/synthetic/a b.dmg", func(name string) (string, error) {
+		if name != "open" {
+			return "", errors.New("unexpected lookup " + name)
+		}
+		return "/synthetic/open", nil
+	})
+	if err != nil || !reflect.DeepEqual(cmd.Args, []string{"/synthetic/open", "/synthetic/a b.dmg"}) {
+		t.Fatal(cmd, err)
+	}
+	if cmd.Path != "/synthetic/open" || len(cmd.Args) != 2 {
+		t.Fatal("open must receive exactly the package path")
+	}
+	if _, err := darwinInstallerCommand("/synthetic/a.dmg", func(string) (string, error) { return "", errors.New("unavailable") }); err == nil {
+		t.Fatal("missing open accepted")
+	}
+}
+
 func TestLinuxInstallerUsesSystemUIWithoutShellOrSudo(t *testing.T) {
 	for _, tc := range []struct {
 		desktop   string

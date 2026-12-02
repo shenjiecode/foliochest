@@ -24,6 +24,9 @@ func installerKind() string {
 	if runtime.GOOS == "windows" {
 		return "exe"
 	}
+	if runtime.GOOS == "darwin" {
+		return "dmg"
+	}
 	if runtime.GOOS == "linux" {
 		raw, _ := os.ReadFile("/etc/os-release")
 		return updater.DetectLinuxKind(string(raw))

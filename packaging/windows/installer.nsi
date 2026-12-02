@@ -33,7 +33,7 @@ Function .onInit
   ${EndIf}
   !if "${ARCH}" == "amd64"
     ${IfNot} ${RunningX64}
-      MessageBox MB_OK|MB_ICONSTOP "这是 64 位安装包，请使用 x86 安装包。"
+      MessageBox MB_OK|MB_ICONSTOP "仅支持 64 位 Windows。"
       Abort
     ${EndIf}
   !endif

@@ -20,7 +20,7 @@ A locally run encrypted vault managed via a browser UI, with per-key AI access c
 - **Content & Organization**: Plaintext, Markdown (with safe preview, no HTML/remote image loading), JSON editing assistance, encrypted attachments, single-level groups, history browsing/restore, conflict merging, and soft-delete trash.
 - **Per-Key MCP Permissions**: Independent `allow` / `ask` / `deny` policies for read and replace per key, with client bearer tokens, default native OS dialog approval, optional harness elicitation (`auto`) or webpage-only approval (`web`), and MCP `2026-07-28` multi-round-trip read approval.
 - **Backup & Recovery**: Full encrypted ZIP backup export and validated restore into a new/empty directory.
-- **Device Convenience & Locking**: Optional OS credential storage (Windows Credential Manager / Linux Secret Service), browser remember-me (90 days), user-level login autostart, idle auto-lock, and system lock/sleep event locking.
+- **Device Convenience & Locking**: Optional OS credential storage (Windows Credential Manager / macOS login Keychain / Linux Secret Service), browser remember-me (90 days), user-level login autostart (Windows registry / macOS LaunchAgent / Linux XDG Autostart), idle auto-lock, and lock/sleep event locking (macOS does not observe system lock events yet; idle and clock-jump detection remain active).
 
 ## Quick Start (From Source)
 
@@ -80,25 +80,32 @@ pi mcp add foliochest --url http://127.0.0.1:7463/mcp --bearer-token-env-var FOL
 
 ## Updating an Installed Application
 
-In **Settings → Vault**, check for updates, download and verify the matching installer, then confirm **Exit and update**. Save edits, export a backup and pause other-device writes first — the vault is locked and MCP disconnects before exit. Windows opens the setup wizard; Linux prefers GNOME Software / KDE Discover, falling back to the default file association (install the RPM/DEB manually if no installer is configured). Same-architecture upgrades need no uninstalling; vaults and device settings are retained. Afterwards, start the app again from the system menu and update all synced devices.
+In **Settings → Vault**, check for updates, download and verify the matching installer, then confirm **Exit and update**. Save edits, export a backup and pause other-device writes first — the vault is locked and MCP disconnects before exit. Windows opens the setup wizard; macOS opens the `.dmg` to drag FolioChest.app into Applications; Linux prefers GNOME Software / KDE Discover, falling back to the default file association (install the RPM/DEB manually if no installer is configured). Same-architecture upgrades need no uninstalling; vaults and device settings are retained. Afterwards, start the app again from the system menu and update all synced devices.
 
 Packages are unsigned: SHA-256 verifies integrity, not publisher identity (see [SECURITY.md](SECURITY.md)). Verified packages and diagnostics are kept under the device directory’s `updates/` for manual retry.
 
-## Packaging & Cross-Compilation
+## Install & Packaging
 
-Build portable archives (`dist/`):
+Stable releases are available via Homebrew (macOS and Linux):
+
+```bash
+brew install shenjiecode/tap/foliochest                        # CLI
+brew install --cask --no-quarantine shenjiecode/tap/foliochest # macOS .app
+```
+
+Build portable archives (Windows x64 ZIP, Linux amd64/arm64 and macOS arm64/amd64 TAR.GZ, output to `dist/`):
 
 ```bash
 make package
 ```
 
-Build portable archives plus Windows NSIS installers (`x64`, experimental `x86`) and Linux `DEB`/`RPM` (`amd64`, `arm64`) using **NSIS 3.11** and **nFPM 2.49.0**:
+Build installers: on a macOS host, `.app`/`.dmg` for darwin arm64/amd64 (system `hdiutil` + ad-hoc `codesign`); on other hosts, the Windows x64 NSIS wizard and Linux `DEB`/`RPM` (requires **NSIS 3.11** and **nFPM 2.49.0**):
 
 ```bash
 make installers
 ```
 
-See [packaging/README.md](packaging/README.md) and [docs/RELEASING.md](docs/RELEASING.md) for toolchain and release details.
+Windows 32-bit (386) is no longer distributed. macOS packages carry no developer signature; if Gatekeeper blocks the first launch, run `xattr -dr com.apple.quarantine "/Applications/FolioChest.app"`. See [packaging/README.md](packaging/README.md) and [docs/RELEASING.md](docs/RELEASING.md) for toolchain and release details.
 
 ## Testing
 

@@ -26,7 +26,7 @@ type ApprovalPrompt func(ctx context.Context, title, message string) (ApprovalDe
 
 const maxApprovalMessageBytes = 8192
 
-// PromptApproval opens one native OS dialog (Linux/Windows only). The dialog
+// PromptApproval opens one native OS dialog (Linux/Windows/macOS). The dialog
 // defaults to 拒绝; a cancelled or timed-out context always denies.
 func PromptApproval(ctx context.Context, title, message string) (ApprovalDecision, error) {
 	if err := ctx.Err(); err != nil {
@@ -35,7 +35,7 @@ func PromptApproval(ctx context.Context, title, message string) (ApprovalDecisio
 	if err := validateApprovalText(title, message); err != nil {
 		return ApprovalDenied, err
 	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return ApprovalDenied, ErrApprovalUnavailable
 	}
 	if runtime.GOOS == "linux" && (os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" || !zenity.IsAvailable()) {
@@ -70,8 +70,9 @@ func validateApprovalText(title, message string) error {
 }
 
 // approvalIconOption prefers the installed FolioChest app icon so the dialog
-// is immediately recognizable as coming from FolioChest, falling back to a
-// lock/password icon on Linux (or the executable's embedded icon on Windows).
+// is immediately recognizable as coming from FolioChest: the Linux desktop
+// icon, the macOS .app bundle icon, or the executable's embedded icon on
+// Windows, falling back to a question/lock icon.
 func approvalIconOption() zenity.Option {
 	switch runtime.GOOS {
 	case "linux":
@@ -84,9 +85,32 @@ func approvalIconOption() zenity.Option {
 			return zenity.Icon(exe)
 		}
 		return zenity.QuestionIcon
+	case "darwin":
+		// zenity stats the icon path itself, so only pass a verified .icns.
+		if exe, err := os.Executable(); err == nil {
+			if icon := bundleIcon(exe); icon != "" {
+				return zenity.Icon(icon)
+			}
+		}
+		return zenity.QuestionIcon
 	default:
 		return zenity.QuestionIcon
 	}
+}
+
+// bundleIcon returns the icon inside a .app bundle (<exe>/../../Resources/
+// foliochest.icns, i.e. stripping the executable name and the MacOS directory
+// reaches <pkg>/Contents/Resources), or "" when absent.
+func bundleIcon(exe string) string {
+	if exe == "" {
+		return ""
+	}
+	contents := filepath.Dir(filepath.Dir(filepath.Clean(exe)))
+	icon := filepath.Join(contents, "Resources", "foliochest.icns")
+	if info, err := os.Stat(icon); err == nil && !info.IsDir() {
+		return icon
+	}
+	return ""
 }
 
 func linuxIconInstalled(name string) bool {

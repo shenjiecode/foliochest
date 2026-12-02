@@ -14,12 +14,12 @@ FolioChest / 资料匣是一个本地运行的加密资料库，通过网页管�
 
 | 项目 | 设计约定 |
 | --- | --- |
-| 目标平台 | Windows（x64 / 实验性 x86）与 Linux（amd64 / arm64），无原生桌面 GUI |
+| 目标平台 | Windows x64、Linux（amd64 / arm64）与 macOS（Apple Silicon arm64 / Intel amd64，`.app`/`.dmg` 及免安装包）；Windows 32 位已停止分发，无原生桌面 GUI |
 | 技术栈 | Go 后端 + 嵌入的 React / TypeScript / shadcn/ui 网页，无运行时 Node.js 或远程资源依赖 |
 | 条目结构 | 明文 `key` + `description` + 单层 `group`，加密 `value` 与独立加密附件；每条最多一个组 |
 | AI 发现机制 | 先读取明文 `key`、`description`、`group` 判断相关性，再按 key 策略按需申请正文或附件 |
 | 单库模型 | 每个本机实例只绑定一个资料库；不提供日常切库，库内用分组整理；无独立软件账号或软件密码 |
-| 解锁与设备 | 单一主密码；每台设备可独立配置用户级登录自启动、系统凭据自动解锁及 90 天记住浏览器 |
+| 解锁与设备 | 单一主密码；每台设备可独立配置用户级登录自启动、系统凭据自动解锁（Windows Credential Manager / macOS 登录钥匙串 / Linux Secret Service）及 90 天记住浏览器 |
 | AI 权限 | 每个 key 的读取、修改分别配置三态策略：`allow`（无须授权）/ `ask`（需要授权）/ `deny`（拒绝） |
 | 审批交互 | 默认 `native` 本机系统弹窗确认（读取与替换）；可选 `auto` 优先 harness 原生 elicitation，或 `web` 仅本地网页审批 |
 
@@ -55,7 +55,7 @@ FolioChest / 资料匣是一个本地运行的加密资料库，通过网页管�
 - **单次审批绑定**：批准绑定发起客户端、请求 ID、目标 key、操作范围、内容摘要与当前版本；超期（5 分钟）、版本变化、权限变化或资料库锁定时原批准失效。
 - **统一状态管理**：网页与 MCP 共用后台 `access` 与 `vault` 服务；harness 确认与网页审批对应同一请求，仅可执行一次。
 - **新版 MCP 多轮审批**：`2026-07-28` 及之后的客户端显式声明 `elicitation.form` 时，读取工具返回标准 `input_required`，客户端在用户操作后使用 `inputResponses` 与 `requestState` 续传。随机单次续传句柄绑定客户端、原始读取参数及服务端已固定版本的审批请求；续传不会重新入队或改变授权范围。stdio 身份绑定连接，HTTP 身份绑定已认证客户端。旧版仍走会话内 `elicitation/create`；不支持表单、替换操作或过长读取范围仍走网页。
-- **按客户端审批方式**：stdio 子命令支持 `--approval`，HTTP 支持请求头 `X-FolioChest-Approval`，均接受 `native`（默认，空值同 `native`）、`auto`（优先客户端 harness 原生 MCP elicitation）与 `web`（仅本地网页审批，跳过弹窗并立即返回 `approval_url`），其余取值直接报错。`native` 对读取与替换弹出一个本机系统确认弹窗（Linux/Windows，默认拒绝），经审批槽序列化、同一时刻仅一个弹窗；网页决定、锁库、客户端断开或 2 分钟超时会自动关闭弹窗；无图形环境、弹窗不可用或内容超过安全展示长度时回退网页审阅。该选择仅存在于连接/请求上下文，不写入 `clients.json` 或 `mcp-settings.json`。
+- **按客户端审批方式**：stdio 子命令支持 `--approval`，HTTP 支持请求头 `X-FolioChest-Approval`，均接受 `native`（默认，空值同 `native`）、`auto`（优先客户端 harness 原生 MCP elicitation）与 `web`（仅本地网页审批，跳过弹窗并立即返回 `approval_url`），其余取值直接报错。`native` 对读取与替换弹出一个本机系统确认弹窗（Linux/Windows/macOS，默认拒绝），经审批槽序列化、同一时刻仅一个弹窗；网页决定、锁库、客户端断开或 2 分钟超时会自动关闭弹窗；无图形环境、弹窗不可用或内容超过安全展示长度时回退网页审阅。该选择仅存在于连接/请求上下文，不写入 `clients.json` 或 `mcp-settings.json`。
 
 ## 5. 架构与存储模型
 
@@ -70,6 +70,7 @@ AI harness ── stdio 转接（或显式 HTTP） ──▶ Go 本地后台服�
 ```
 
 - **后端模块**：`cmd/foliochest`（唯一入口）、`internal/app`（实例锁与服务生命周期）、`internal/server`（HTTP/MCP/会话/设备设置）、`internal/access`（策略与审批队列）、`internal/vault`（加解密、不可变批次、冲突与备份）、`internal/platform`（系统凭据、自启动、会话/电源锁屏监听、目录选择器）、`internal/fsutil`（限长读与原子替换）。
+- **macOS 集成零 CGO**：全平台二进制均 `CGO_ENABLED=0` 交叉编译；macOS 凭据走 `/usr/bin/security` 登录钥匙串，登录自启动写用户 LaunchAgent plist（`launchctl` 仅尽力重载，plist 文件本身为准），本机审批弹窗经 zenity/osascript 弹出，`.app` 内读取 `foliochest.icns` 作弹窗图标。macOS 暂不监听系统锁屏/休眠事件（状态接口如实报告不可用），空闲锁定、手动锁定与墙上时钟跳变监测照常生效。
 - **本机目录与资料库分离**：`vault.json` 与 `records/` 位于用户选择的同步目录；本机设备配置（`device.json`、`settings.json`、`location.json`、`single-vault.json`、`clients.json`、`launcher.lock`）保存在用户配置目录（沿用 `keyfolio/` 以保持兼容），不参与同步。
 - **不可变批次与冲突处理**：每次提交写入新的随机 `<batch-id>.json`，通过写临时文件 + fsync + 同目录改名发布，记录 `parents` 依赖。离线并发修改同一父版本会产生多分支冲突，保留全部候选版本供网页合并或恢复；不同 `entry_id` 的同名冲突会阻止写入并提示冲突。
 

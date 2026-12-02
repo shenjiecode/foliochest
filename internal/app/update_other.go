@@ -5,12 +5,24 @@ package app
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 )
 
 func detachUpdate(cmd *exec.Cmd)       { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func updateExecutableFree(string) bool { return true }
+
+// darwinInstallerCommand hands the .dmg to Launch Services via open(1); no
+// shell or privileged helper is involved.
+func darwinInstallerCommand(path string, lookup func(string) (string, error)) (*exec.Cmd, error) {
+	executable, err := lookup("open")
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(executable, path), nil
+}
+
 func linuxInstallerCommand(path, desktop string, lookup func(string) (string, error)) (*exec.Cmd, error) {
 	tools := []string{"gnome-software", "plasma-discover"}
 	if strings.Contains(strings.ToLower(desktop), "kde") {
@@ -28,13 +40,19 @@ func linuxInstallerCommand(path, desktop string, lookup func(string) (string, er
 	return exec.Command(executable, path), nil
 }
 func launchInstaller(path string) error {
-	cmd, err := linuxInstallerCommand(path, os.Getenv("XDG_CURRENT_DESKTOP"), exec.LookPath)
+	var command *exec.Cmd
+	var err error
+	if runtime.GOOS == "darwin" {
+		command, err = darwinInstallerCommand(path, exec.LookPath)
+	} else {
+		command, err = linuxInstallerCommand(path, os.Getenv("XDG_CURRENT_DESKTOP"), exec.LookPath)
+	}
 	if err != nil {
 		return installerError(err)
 	}
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err = cmd.Run(); err != nil {
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	if err = command.Run(); err != nil {
 		return installerError(err)
 	}
 	return nil

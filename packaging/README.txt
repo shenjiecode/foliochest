@@ -1,8 +1,14 @@
 资料匣 · FolioChest — 免安装版
 
-Windows
+Windows（x64）
   完整解压到固定目录，双击 foliochest.exe 自动打开默认浏览器（无控制台窗口）。
   当前未做代码签名，运行前请核对来源与 SHA-256。
+
+macOS
+  解压 tar.gz 后执行 ./foliochest，自动打开默认浏览器。
+  需要 .app 应用与菜单入口时，请使用 .dmg 安装版或 Homebrew Cask。
+  当前未做代码签名；解压后的二进制一般不会被 Gatekeeper 拦截，
+  如被拦截可执行：xattr -dr com.apple.quarantine foliochest
 
 Linux
   解压到固定目录后执行 ./foliochest。

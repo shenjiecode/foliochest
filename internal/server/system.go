@@ -37,7 +37,11 @@ func (s *Server) SystemStatus() SystemStatus {
 	e := s.system.event
 	message := "系统锁屏与休眠监测已开启。"
 	if !e.Available {
-		message = "当前无法监测系统锁屏事件，建议使用手动或空闲锁定。"
+		if e.Unsupported {
+			message = "当前系统暂不支持实时锁屏监测，已保留休眠时钟跳变与手动/空闲锁定。"
+		} else {
+			message = "当前无法监测系统锁屏事件，建议使用手动或空闲锁定。"
+		}
 	}
 	if !enabled {
 		message = "系统事件锁定已关闭。"
@@ -96,7 +100,12 @@ func (s *Server) beginUnlock(automatic bool) (uint64, error) {
 		if e.Locked || e.Sleeping {
 			return 0, errors.New("系统会话仍锁定或休眠，请先解锁系统并等待监测恢复")
 		}
-		if automatic && (!e.Available || s.system.sequence != 0) {
+		// A runtime monitor failure on a supported platform fails closed; a
+		// platform build without a native monitor (Unsupported, e.g. zero-CGO
+		// macOS) may still auto-unlock from the OS keychain at startup, while
+		// any lock event (sequence != 0, e.g. a heartbeat clock jump) keeps
+		// blocking it.
+		if automatic && ((!e.Available && !e.Unsupported) || s.system.sequence != 0) {
 			return 0, errors.New("系统会话无法确认或已发生锁定事件，本次未自动解锁；请使用主密码")
 		}
 	}

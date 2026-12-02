@@ -18,7 +18,7 @@ type DirectoryPicker func(context.Context, string) (string, error)
 
 // Only invoked for an explicit, CSRF-checked browser request, never at startup.
 func PickDirectory(ctx context.Context, initial string) (string, error) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return "", ErrDirectoryUnavailable
 	}
 	if runtime.GOOS == "linux" && (os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" || !zenity.IsAvailable()) {

@@ -178,3 +178,45 @@ func TestAutoUnlockRequiresReadySession(t *testing.T) {
 		t.Fatal(fresh.app.deviceNotice())
 	}
 }
+
+// A platform build without a native lock-screen monitor (zero-CGO macOS
+// reports Unsupported) may still auto-unlock from the OS keychain at startup,
+// but any lock event - including a heartbeat clock jump - keeps blocking it.
+// A runtime monitor failure on a supported platform still fails closed.
+func TestAutoUnlockUnsupportedMonitorVsRuntimeFailure(t *testing.T) {
+	b := setupHTTP(t)
+	if _, err := b.app.beginUnlock(true); err == nil {
+		t.Fatal("missing OS observation must block automatic unlock")
+	}
+
+	unsupported := setupHTTP(t)
+	unsupported.app.SystemEvent(platform.SystemEvent{Available: false, Unsupported: true})
+	if sequence, err := unsupported.app.beginUnlock(true); err != nil || sequence != 0 {
+		t.Fatal("unsupported monitor must allow startup auto-unlock", err, sequence)
+	}
+	// A wall-clock jump locks the session and increments the sequence, so the
+	// next automatic unlock attempt must fail closed again.
+	unsupported.app.Access.Lock()
+	unsupported.app.system.mu.Lock()
+	unsupported.app.system.heartbeat = time.Now().Add(-time.Minute)
+	unsupported.app.system.mu.Unlock()
+	unsupported.app.SystemHeartbeat()
+	if !unsupported.app.Vault.Locked() {
+		t.Fatal("clock jump did not lock")
+	}
+	if _, err := unsupported.app.beginUnlock(true); err == nil {
+		t.Fatal("clock jump must block automatic unlock on unsupported monitor")
+	}
+	if status := unsupported.app.SystemStatus(); status.Available || !strings.Contains(status.Message, "暂不支持实时锁屏监测") {
+		t.Fatalf("unsupported status message: %+v", status)
+	}
+
+	supported := setupHTTP(t)
+	supported.app.SystemEvent(platform.SystemEvent{})
+	if _, err := supported.app.beginUnlock(true); err == nil {
+		t.Fatal("runtime monitor failure on a supported platform must fail closed")
+	}
+	if status := supported.app.SystemStatus(); status.Available || !strings.Contains(status.Message, "无法监测") {
+		t.Fatalf("runtime failure status message: %+v", status)
+	}
+}

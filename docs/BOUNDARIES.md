@@ -35,7 +35,7 @@
 
 ### 2.2 本机设备凭据与浏览器记忆
 
-- 开启“服务启动时自动解锁”需已认证网页、CSRF 校验及再次验证主密码；库密钥只存入 OS 凭据库（Windows Credential Manager / Linux Secret Service `default` 或 `login` 集合），不回退为普通明文文件。
+- 开启“服务启动时自动解锁”需已认证网页、CSRF 校验及再次验证主密码；库密钥只存入 OS 凭据库（Windows Credential Manager / macOS 登录钥匙串，经 `/usr/bin/security`，仅限本机登录钥匙串 / Linux Secret Service `default` 或 `login` 集合），不回退为普通明文文件。
 - 凭据绑定 `vault_id`、`vault.json` 完整字节 SHA-256 及规范化目录路径；进程启动时只尝试一次，手动/空闲/系统锁屏后不自动重开。
 - 停用设备授权时先将禁用标记落盘并撤销浏览器记忆，再尝试删除系统凭据；清理失败会保留待清理标记提示重试。
 - “记住这个浏览器”独立配置，颁发 90 天随机 `HttpOnly` / `SameSite=Strict` Cookie（服务端仅存 SHA-256 哈希），仅在当前解锁代次有效，新授权替换旧记忆。
@@ -43,13 +43,13 @@
 
 ### 2.3 自启动与单实例启动器
 
-- 用户级自启动（Linux XDG Autostart / Windows `HKCU\...\Run`）仅记录固定程序路径、`--device-dir`、`--listen` 与 `--background`，不含密码或资料库路径；拒绝临时 `go run` 路径及平台非法转义字符（如 Linux 路径中的 `$`、`` ` ``、`\`、`=`）。
+- 用户级自启动（Linux XDG Autostart / Windows `HKCU\...\Run` / macOS 用户 LaunchAgent plist）仅记录固定程序路径、`--device-dir`、`--listen` 与 `--background`，不含密码或资料库路径；拒绝临时 `go run` 路径及平台非法转义字符（如 Linux 路径中的 `$`、`` ` ``、`\`、`=`）。与 Linux/Windows 一致，macOS 仅管理 plist 注册文件、不调用 `launchctl` 重载（变更在下次登录生效，不杀当前进程、不拉起重复实例）；plist 文件本身是自启动事实来源，损坏时可被安全重建，同名但属于其他配置的 plist 拒绝触碰。
 - 同一 `--device-dir` 通过 `launcher.lock` 文件锁保证单实例，重复启动通过 `launcher.json` 中的私有启动凭据验证回环 HTTP 实例后再打开浏览器。
 
 ### 2.4 锁定策略
 
 - **空闲锁定**（0–1440 分钟，默认关闭）：仅由已解锁网页的用户操作续期，后台轮询和 MCP 调用不续期。
-- **系统事件锁定**（默认开启，与空闲锁定独立）：Linux 通过本地系统 D-Bus 监听 `systemd-logind`（核对当前用户图形会话及信号真实 owner）；Windows 监听当前会话 WTS 与电源通知。
+- **系统事件锁定**（默认开启，与空闲锁定独立）：Linux 通过本地系统 D-Bus 监听 `systemd-logind`（核对当前用户图形会话及信号真实 owner）；Windows 监听当前会话 WTS 与电源通知；macOS 暂不监听锁屏/休眠事件，状态接口如实报告不可用。此时启动时的 macOS 钥匙串自动解锁仍然可用（仅该平台缺少原生监测的场景才放行，Linux/Windows 运行时监测失败依旧拒绝自动解锁），休眠时钟跳变检测与空闲/手动锁定保持生效。
 - 请求入口与两秒心跳检查墙上时钟跳变（停顿超过 15 秒或回拨超过 5 秒即锁定）；审批、网页会话与空闲期限同时比较单调时钟与墙上时钟（取先到期者），防止系统挂起延长有效期。
 - 监测中断时锁定一次；持续不可用时允许用户明确输入主密码解锁并显示保护受限提示，但已知系统仍处于锁定/休眠状态时拒绝解锁。
 

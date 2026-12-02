@@ -20,7 +20,7 @@
 - **内容与组织**：支持纯文本、Markdown 安全预览（禁用 HTML 与外链图片）、JSON 辅助编辑、加密附件、单层分组、历史浏览/恢复、分支冲突合并与回收站。
 - **按 Key 的 MCP 权限**：每个 key 独立配置读取与修改三态策略（无须授权 / 需要授权 / 拒绝），支持独立客户端凭据、默认本机系统弹窗审批、旧版会话内 form elicitation、MCP `2026-07-28` 多轮读取审批及网页备用审批。
 - **备份与恢复**：完整 ZIP 备份导出，导入前校验密码、认证标签与版本依赖，仅恢复到新目录或空目录。
-- **设备集成与自动锁定**：可选系统凭据库自动解锁（Windows Credential Manager / Linux Secret Service）、90 天记住浏览器、用户级登录自启动、网页空闲锁定及系统锁屏/休眠锁定。
+- **设备集成与自动锁定**：可选系统凭据库自动解锁（Windows Credential Manager / macOS 登录钥匙串 / Linux Secret Service）、90 天记住浏览器、用户级登录自启动（Windows 注册表 / macOS LaunchAgent / Linux XDG Autostart）、网页空闲锁定及锁屏/休眠事件锁定（macOS 暂不监听系统事件，空闲与时钟跳变检测照常生效）。
 
 ## 快速开始（源码运行）
 
@@ -80,25 +80,32 @@ pi mcp add foliochest --url http://127.0.0.1:7463/mcp --bearer-token-env-var FOL
 
 ## 更新已安装程序
 
-设置 → 资料库 → **检查更新**，下载匹配系统的安装包并校验后，点击 **退出并更新**。更新前先保存编辑、导出备份并暂停其他设备写入；程序锁库、断开 MCP 后退出。Windows 打开覆盖安装向导；Linux 优先打开 GNOME Software / KDE Discover，必要时交给默认文件关联（无软件安装器时手动安装 RPM / DEB）。同架构升级无需先卸载，资料库与本机配置保留；完成后从系统应用菜单重新启动，并更新所有同步设备。
+设置 → 资料库 → **检查更新**，下载匹配系统的安装包并校验后，点击 **退出并更新**。更新前先保存编辑、导出备份并暂停其他设备写入；程序锁库、断开 MCP 后退出。Windows 打开覆盖安装向导；macOS 打开 .dmg 引导拖入 Applications；Linux 优先打开 GNOME Software / KDE Discover，必要时交给默认文件关联（无软件安装器时手动安装 RPM / DEB）。同架构升级无需先卸载，资料库与本机配置保留；完成后从系统应用菜单重新启动，并更新所有同步设备。
 
 当前包未签名：SHA-256 只检查完整性，不替代发布者签名（见 [SECURITY.md](SECURITY.md)）。已校验的安装包与诊断日志保留在设备目录 `updates/`，便于手动重试。
 
-## 打包与跨平台构建
+## 安装与打包
 
-生成免安装包（输出至 `dist/`）：
+正式版本可通过 Homebrew 安装（macOS 与 Linux）：
+
+```bash
+brew install shenjiecode/tap/foliochest                        # 命令行版
+brew install --cask --no-quarantine shenjiecode/tap/foliochest # macOS .app 应用版
+```
+
+生成免安装包（Windows x64 ZIP、Linux amd64/arm64、macOS arm64/amd64 TAR.GZ，输出至 `dist/`）：
 
 ```bash
 make package
 ```
 
-生成免安装包及 Windows NSIS 安装器（x64、实验性 x86）、Linux DEB/RPM（amd64/arm64），需本机安装 **NSIS 3.11** 与 **nFPM 2.49.0**：
+生成安装器：macOS 主机产出 darwin arm64/amd64 的 `.app`/`.dmg`（系统 `hdiutil` + ad-hoc `codesign`）；其他主机产出 Windows x64 NSIS 安装器与 Linux DEB/RPM（需 **NSIS 3.11** 与 **nFPM 2.49.0**）：
 
 ```bash
 make installers
 ```
 
-详细工具链与发布流程见 [packaging/README.md](packaging/README.md) 与 [docs/RELEASING.md](docs/RELEASING.md)。
+Windows 32 位（386）已停止分发。macOS 安装包未做开发者签名，被 Gatekeeper 拦截时执行 `xattr -dr com.apple.quarantine "/Applications/FolioChest.app"`。详细工具链与发布流程见 [packaging/README.md](packaging/README.md) 与 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 测试
 

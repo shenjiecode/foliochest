@@ -33,8 +33,11 @@ func Filename(version, system, arch, kind string) (string, error) {
 	if !stableVersion.MatchString(version) {
 		return "", errors.New("仅支持正式版本安装包")
 	}
-	if system == "windows" && (arch == "amd64" || arch == "386") && kind == "exe" {
+	if system == "windows" && arch == "amd64" && kind == "exe" {
 		return fmt.Sprintf("foliochest-%s-windows-%s-setup.exe", version, arch), nil
+	}
+	if system == "darwin" && (arch == "amd64" || arch == "arm64") && kind == "dmg" {
+		return fmt.Sprintf("foliochest-%s-darwin-%s.dmg", version, arch), nil
 	}
 	if system == "linux" && (arch == "amd64" || arch == "arm64") && (kind == "rpm" || kind == "deb") {
 		return fmt.Sprintf("foliochest-%s-linux-%s.%s", version, arch, kind), nil

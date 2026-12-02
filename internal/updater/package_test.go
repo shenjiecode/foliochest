@@ -22,6 +22,24 @@ func TestTargetsAndRedirects(t *testing.T) {
 			t.Fatal(got, tc.want)
 		}
 	}
+	for _, tc := range []struct{ system, arch, kind, want string }{
+		{"darwin", "arm64", "dmg", "foliochest-1.2.3-darwin-arm64.dmg"},
+		{"darwin", "amd64", "dmg", "foliochest-1.2.3-darwin-amd64.dmg"},
+		{"windows", "amd64", "exe", "foliochest-1.2.3-windows-amd64-setup.exe"},
+	} {
+		got, err := Filename("1.2.3", tc.system, tc.arch, tc.kind)
+		if err != nil || got != tc.want {
+			t.Fatalf("%+v: got %q err %v", tc, got, err)
+		}
+	}
+	for _, tc := range []struct{ system, arch, kind string }{
+		{"windows", "386", "exe"}, {"windows", "arm64", "exe"}, {"windows", "amd64", "msi"},
+		{"darwin", "amd64", "exe"}, {"darwin", "arm64", "pkg"}, {"darwin", "386", "dmg"},
+	} {
+		if _, err := Filename("1.2.3", tc.system, tc.arch, tc.kind); err == nil {
+			t.Fatalf("accepted unsupported target %+v", tc)
+		}
+	}
 	if _, err := Filename("../evil", "windows", "amd64", "exe"); err == nil {
 		t.Fatal("invalid version")
 	}

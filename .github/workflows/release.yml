@@ -12,12 +12,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.validate.outputs.version }}
       commit: ${{ steps.validate.outputs.commit }}
+      prerelease: ${{ steps.validate.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -35,8 +36,21 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          version=${TAG#v}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          prerelease=false
+          [[ "$version" != *-* ]] || prerelease=true
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  build-linux-windows:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
@@ -53,26 +67,64 @@ jobs:
           sudo apt-get install -y --no-install-recommends nsis
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Build all release packages
+      - name: Build Windows and Linux packages
         env:
-          VERSION: ${{ steps.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
           npm --prefix web ci --no-audit --no-fund
           npm --prefix web run build
-          go run ./tools/package -version "$VERSION" -installers -windows-x86
+          go run ./tools/package -version "$VERSION" -installers -targets windows/amd64,linux/amd64,linux/arm64
           cd dist
           sha256sum --check "SHA256SUMS-$VERSION.txt"
+          # Per-job manifests are only an intermediate check; publish builds the
+          # single authoritative unified SHA256SUMS across both build jobs.
+          rm -f SHA256SUMS-*.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-${{ github.sha }}
+          name: release-linux-windows-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Build macOS packages
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web run build
+          go run ./tools/package -version "$VERSION" -installers -targets darwin/arm64,darwin/amd64
+          cd dist
+          shasum -a 256 -c "SHA256SUMS-$VERSION.txt"
+          rm -f SHA256SUMS-*.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-macos-${{ github.sha }}
           path: dist/*
           if-no-files-found: error
           retention-days: 14
 
   publish:
-    needs: build
+    needs: [validate, build-linux-windows, build-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -80,33 +132,206 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-${{ github.sha }}
+          name: release-linux-windows-${{ github.sha }}
           path: dist
-      - name: Publish only complete, verified assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-macos-${{ github.sha }}
+          path: dist
+      - name: Verify assets and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.build.outputs.version }}
-          COMMIT: ${{ needs.build.outputs.commit }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT: ${{ needs.validate.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
-          # Detect a moved tag or a rewritten main after the build.
+          # Detect a moved tag or a rewritten main after the builds.
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
           status=$(gh api "repos/$GH_REPO/compare/$COMMIT...main" --jq .status)
           [[ "$status" == ahead || "$status" == identical ]]
           cd dist
+          expected=(
+            "foliochest-$VERSION-windows-amd64-setup.exe"
+            "foliochest-$VERSION-windows-amd64.zip"
+            "foliochest-$VERSION-darwin-arm64.dmg"
+            "foliochest-$VERSION-darwin-arm64.tar.gz"
+            "foliochest-$VERSION-darwin-amd64.dmg"
+            "foliochest-$VERSION-darwin-amd64.tar.gz"
+            "foliochest-$VERSION-linux-amd64.deb"
+            "foliochest-$VERSION-linux-amd64.rpm"
+            "foliochest-$VERSION-linux-amd64.tar.gz"
+            "foliochest-$VERSION-linux-arm64.deb"
+            "foliochest-$VERSION-linux-arm64.rpm"
+            "foliochest-$VERSION-linux-arm64.tar.gz"
+          )
+          printf '%s\n' "${expected[@]}" | LC_ALL=C sort > /tmp/expected.txt
+          ls -A | LC_ALL=C sort > /tmp/actual.txt
+          # Exactly the 12 expected assets, nothing missing and nothing extra.
+          diff -u /tmp/expected.txt /tmp/actual.txt
+          # Single authoritative manifest in deterministic sorted order.
+          for f in "${expected[@]}"; do sha256sum "$f"; done | LC_ALL=C sort -k 2 > "SHA256SUMS-$VERSION.txt"
           sha256sum --check "SHA256SUMS-$VERSION.txt"
-          test "$(wc -l < "SHA256SUMS-$VERSION.txt")" -eq 10
+          test "$(wc -l < "SHA256SUMS-$VERSION.txt")" -eq 12
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo 'Release already exists; refusing to overwrite it.' >&2
             exit 1
           fi
           prerelease=false
           [[ "$VERSION" != *-* ]] || prerelease=true
-          notes='自动构建的 Windows x64/x86 与 Linux amd64/arm64 安装包和免安装包。x86 为实验性目标。当前未签名，构建成功不代表真机验收；安装前请校验 SHA-256。升级前保存草稿并退出旧程序。'
+          cat > /tmp/notes.md <<'NOTES'
+          资料匣 FolioChest __VERSION__ 自动构建资产。安装包当前未做代码签名，SHA-256 仅校验完整性；安装前请核对校验清单，升级前保存草稿并退出旧程序。
+
+          ## macOS
+
+          Apple Silicon 选 **arm64**；Intel Mac 与其他 x64 设备选 **amd64**。
+
+          | 资产 | 说明 |
+          | --- | --- |
+          | `foliochest-__VERSION__-darwin-arm64.dmg` | Apple Silicon 安装镜像（FolioChest.app，推荐） |
+          | `foliochest-__VERSION__-darwin-amd64.dmg` | Intel 安装镜像（FolioChest.app） |
+          | `foliochest-__VERSION__-darwin-arm64.tar.gz` | Apple Silicon 免安装命令行版 |
+          | `foliochest-__VERSION__-darwin-amd64.tar.gz` | Intel 免安装命令行版 |
+
+          Homebrew（未做开发者签名，Cask 附带 xattr 放行提示）：
+
+          - 命令行版：`brew install shenjiecode/tap/foliochest`
+          - 应用版（.app）：`brew install --cask --no-quarantine shenjiecode/tap/foliochest`
+
+          首次打开被 Gatekeeper 拦截时执行一次：
+
+          ```sh
+          xattr -dr com.apple.quarantine "/Applications/FolioChest.app"
+          ```
+
+          ## Windows
+
+          仅提供 x64（32 位已停止分发）。
+
+          | 资产 | 说明 |
+          | --- | --- |
+          | `foliochest-__VERSION__-windows-amd64-setup.exe` | x64 安装向导（当前用户目录，无需管理员权限） |
+          | `foliochest-__VERSION__-windows-amd64.zip` | x64 免安装版 |
+
+          ## Linux
+
+          | 资产 | 说明 |
+          | --- | --- |
+          | `foliochest-__VERSION__-linux-amd64.deb` / `.rpm` | x64 DEB / RPM 安装包 |
+          | `foliochest-__VERSION__-linux-amd64.tar.gz` | x64 免安装版 |
+          | `foliochest-__VERSION__-linux-arm64.deb` / `.rpm` | arm64 DEB / RPM 安装包 |
+          | `foliochest-__VERSION__-linux-arm64.tar.gz` | arm64 免安装版 |
+
+          ## SHA-256 校验
+
+          `SHA256SUMS-__VERSION__.txt` 覆盖以上全部 12 个资产：
+
+          ```sh
+          sha256sum --check SHA256SUMS-__VERSION__.txt
+          ```
+          NOTES
+          sed -i "s/__VERSION__/$VERSION/g" /tmp/notes.md
           # Leave a draft on upload failure, never a partially published release.
-          gh release create "$TAG" --verify-tag --draft --title "资料匣 $TAG" --generate-notes --notes "$notes" --prerelease="$prerelease"
+          gh release create "$TAG" --verify-tag --draft --title "资料匣 $TAG" --notes-file /tmp/notes.md --prerelease="$prerelease"
           gh release upload "$TAG" ./*
           gh release edit "$TAG" --draft=false --prerelease="$prerelease"
+      - name: Upload unified checksums for tap sync
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-checksums-${{ github.sha }}
+          path: dist/SHA256SUMS-${{ needs.validate.outputs.version }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  update-homebrew:
+    needs: [validate, publish]
+    if: needs.validate.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Skip when no tap credential is configured
+        id: gate
+        shell: bash
+        run: |
+          if [[ -n "${HOMEBREW_TAP_DEPLOY_KEY}" ]]; then
+            echo "auth=ssh" >> "$GITHUB_OUTPUT"
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "auth=https" >> "$GITHUB_OUTPUT"
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::未配置 HOMEBREW_TAP_DEPLOY_KEY 或 HOMEBREW_TAP_TOKEN，跳过 shenjiecode/homebrew-tap 同步（发布不受影响）"
+            echo "sync=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.gate.outputs.sync == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.gate.outputs.sync == 'true'
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.gate.outputs.sync == 'true'
+        with:
+          name: release-checksums-${{ github.sha }}
+          path: dist
+      - name: Render Homebrew Formula and Cask
+        if: steps.gate.outputs.sync == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./tools/package -render-homebrew tap-out -version "$VERSION" -checksums "dist/SHA256SUMS-$VERSION.txt"
+      - name: Push tap update
+        if: steps.gate.outputs.sync == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          AUTH_MODE: ${{ steps.gate.outputs.auth }}
+          TAP_URL: https://github.com/shenjiecode/homebrew-tap.git
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf tap-repo
+          if [[ "$AUTH_MODE" == "ssh" ]]; then
+            ssh_dir=$(mktemp -d)
+            chmod 700 "$ssh_dir"
+            trap 'rm -rf "$ssh_dir"' EXIT
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$ssh_dir/id_ed25519"
+            chmod 600 "$ssh_dir/id_ed25519"
+            printf 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$ssh_dir/known_hosts"
+            export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+            git clone --depth 1 git@github.com:shenjiecode/homebrew-tap.git tap-repo
+          else
+            # The token only travels as a transient extra HTTP header; it never
+            # lands in the remote URL, git config, or the build log.
+            auth="Authorization: Basic $(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+            git -c "http.$TAP_URL.extraheader=$auth" clone --depth 1 "$TAP_URL" tap-repo
+          fi
+          cd tap-repo
+          mkdir -p Formula Casks
+          cp ../tap-out/Formula/foliochest.rb Formula/foliochest.rb
+          cp ../tap-out/Casks/foliochest.rb Casks/foliochest.rb
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "Tap already up to date."
+            exit 0
+          fi
+          git config user.name "foliochest-release-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add Formula/foliochest.rb Casks/foliochest.rb
+          git commit -m "foliochest $VERSION"
+          if [[ "$AUTH_MODE" == "ssh" ]]; then
+            git push origin HEAD
+          else
+            git -c "http.$TAP_URL.extraheader=$auth" push origin HEAD
+          fi

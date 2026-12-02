@@ -149,6 +149,8 @@ func packageKind(name string) string {
 	switch filepath.Ext(name) {
 	case ".exe":
 		return "exe"
+	case ".dmg":
+		return "dmg"
 	case ".rpm":
 		return "rpm"
 	case ".deb":
