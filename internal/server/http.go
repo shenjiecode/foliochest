@@ -50,8 +50,12 @@ type Server struct {
 	groupMu         sync.Mutex
 	picker          sync.Mutex
 	chooseDirectory platform.DirectoryPicker
-	singleVaultID   atomic.Value
-	knownVault      atomic.Bool
+	// approvalSlot caps system popups at one at a time; queued requests keep
+	// polling so webpage decisions and cancellations still take effect.
+	approvalSlot   chan struct{}
+	promptApproval platform.ApprovalPrompt
+	singleVaultID  atomic.Value
+	knownVault     atomic.Bool
 }
 
 func New(v *vault.Vault, deviceDir, baseURL string, static fs.FS) (*Server, error) {
@@ -80,7 +84,7 @@ func New(v *vault.Vault, deviceDir, baseURL string, static fs.FS) (*Server, erro
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{chooseDirectory: platform.PickDirectory, system: &systemState{heartbeat: time.Now(), now: time.Now}, device: device, idle: idle, Vault: v, Access: access.New(v, baseURL), baseURL: baseURL, host: u.Host, deviceDir: deviceDir, clients: c, sessions: map[string]*webSession{}, mcpHandlers: map[string]http.Handler{}, static: static}
+	s := &Server{chooseDirectory: platform.PickDirectory, approvalSlot: make(chan struct{}, 1), promptApproval: platform.PromptApproval, system: &systemState{heartbeat: time.Now(), now: time.Now}, device: device, idle: idle, Vault: v, Access: access.New(v, baseURL), baseURL: baseURL, host: u.Host, deviceDir: deviceDir, clients: c, sessions: map[string]*webSession{}, mcpHandlers: map[string]http.Handler{}, static: static}
 	s.knownVault.Store(v.Status().Exists || rememberedLocation(v.Status().Directory, deviceDir))
 	if err = s.initMCPTransport(); err != nil {
 		return nil, err

@@ -112,13 +112,16 @@ type bridgeReader struct {
 	io.Closer
 }
 
-// ParseApprovalMode selects "auto" for empty input; anything other than auto/web fails closed.
+// ParseApprovalMode selects "native" for empty input; anything else must be one of
+// native/auto/web or the request fails closed. "native" shows a system popup on
+// the machine running FolioChest; "auto" uses client harness elicitation; "web"
+// suppresses all popups and prompts in the local webpage only.
 func ParseApprovalMode(raw string) (string, error) {
 	if raw == "" {
-		return "auto", nil
+		return "native", nil
 	}
-	if raw != "auto" && raw != "web" {
-		return "", errors.New("无效的审批方式，仅支持 auto 或 web")
+	if raw != "native" && raw != "auto" && raw != "web" {
+		return "", errors.New("无效的审批方式，仅支持 native、auto 或 web")
 	}
 	return raw, nil
 }

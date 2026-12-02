@@ -18,7 +18,7 @@
 - **本地网页与单文件分发**：Go 后端内嵌 React + TypeScript + shadcn/ui 前端，运行时无需 Node.js 或外部 CDN。
 - **明文发现 + 加密正文**：Argon2id（`64 MiB`、3 次迭代）派生解锁密钥，AES-256-GCM 保护库密钥、正文与附件。
 - **内容与组织**：支持纯文本、Markdown 安全预览（禁用 HTML 与外链图片）、JSON 辅助编辑、加密附件、单层分组、历史浏览/恢复、分支冲突合并与回收站。
-- **按 Key 的 MCP 权限**：每个 key 独立配置读取与修改三态策略（无须授权 / 需要授权 / 拒绝），支持独立客户端凭据、旧版会话内 form elicitation、MCP `2026-07-28` 多轮读取审批及网页备用审批。
+- **按 Key 的 MCP 权限**：每个 key 独立配置读取与修改三态策略（无须授权 / 需要授权 / 拒绝），支持独立客户端凭据、默认本机系统弹窗审批、旧版会话内 form elicitation、MCP `2026-07-28` 多轮读取审批及网页备用审批。
 - **备份与恢复**：完整 ZIP 备份导出，导入前校验密码、认证标签与版本依赖，仅恢复到新目录或空目录。
 - **设备集成与自动锁定**：可选系统凭据库自动解锁（Windows Credential Manager / Linux Secret Service）、90 天记住浏览器、用户级登录自启动、网页空闲锁定及系统锁屏/休眠锁定。
 
@@ -60,7 +60,7 @@ make build
 
 1. 先启动资料匣并在网页解锁，打开 **设置 → MCP**，复制默认的 stdio 配置到 AI 客户端。命令为 `foliochest mcp`，设置页会生成当前程序的完整路径及 `--device-dir`，不需要手动配置 Token。子进程只转接已运行的本机后台，不另开资料库；每个连接有独立审批。
 2. 只有明确选择 **HTTP（高级）** 并确认后，才开放 `/mcp` 并可创建客户端凭据，配置 `Authorization: Bearer <接入凭据>`。两种方式互斥；切换会锁库并作废待审批请求。
-3. 每个客户端可单独选择审批方式：在 stdio 参数加 `--approval web`（或 HTTP 请求头 `X-FolioChest-Approval: web`）即改由本地网页审批，待审批请求立即返回 `approval_url`；暂无原生 MCP elicitation 界面的客户端（如 Antigravity CLI）适用此方式。仅支持 `auto`（默认）与 `web`。
+3. 每个客户端可单独选择审批方式：stdio 参数 `--approval`（或 HTTP 请求头 `X-FolioChest-Approval`）支持 `native`（默认，空值同 `native`）、`auto`（优先客户端 harness 的原生 MCP elicitation）与 `web`（仅本地网页审批，待审批请求立即返回 `approval_url`；暂无原生 MCP elicitation 界面的客户端如 Antigravity CLI 适用），其余取值直接拒绝。默认 `native` 在本机弹出系统确认弹窗，读取与替换均需人工批准（替换可随时经历史记录回退）；同一时刻仅弹一个窗，网页决定、锁库、客户端断开或 2 分钟超时都会自动关闭弹窗；无图形环境、弹窗不可用或内容超过安全展示长度时自动回退网页审阅。设置页可在复制 stdio 配置前选择审批方式，仅影响生成的配置片段；该选择只作用于当前连接/请求，不写入 `clients.json` 或 `mcp-settings.json`。
 
 | 工具 | 用途 |
 | --- | --- |

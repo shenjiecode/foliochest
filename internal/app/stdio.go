@@ -27,7 +27,7 @@ func runStdio(args []string) error {
 	flags := flag.NewFlagSet("foliochest mcp", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	device := flags.String("device-dir", filepath.Join(config, "keyfolio"), "本机配置目录")
-	approval := flags.String("approval", "auto", "审批方式：auto（优先客户端原生弹窗）或 web（仅本地网页审批）")
+	approval := flags.String("approval", "native", "审批方式：native（默认，本机系统弹窗）、auto（客户端原生弹窗）或 web（仅本地网页审批）")
 	if err = flags.Parse(args); err != nil {
 		return err
 	}
@@ -78,8 +78,8 @@ func connectStdio(device, approval string) (net.Conn, *bufio.Reader, error) {
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "foliochest-stdio")
 	req.Header.Set("X-FolioChest-Stdio", info.Token)
-	if approval == "web" {
-		req.Header.Set("X-FolioChest-Approval", "web")
+	if approval != "" {
+		req.Header.Set("X-FolioChest-Approval", approval)
 	}
 	if err = req.Write(conn); err != nil {
 		conn.Close()

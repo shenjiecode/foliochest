@@ -16,7 +16,9 @@ import (
 	"github.com/shenjiecode/keyfolio/internal/vault"
 )
 
-func modernSession(t *testing.T, b *testBrowser, transport string, options *mcp.ClientOptions) *mcp.ClientSession {
+// approval selects the X-FolioChest-Approval mode ("", "native", "auto" or "web");
+// elicitation-focused tests must pass "auto" since the default is now "native".
+func modernSession(t *testing.T, b *testBrowser, transport string, options *mcp.ClientOptions, approval string) *mcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
@@ -32,6 +34,9 @@ func modernSession(t *testing.T, b *testBrowser, transport string, options *mcp.
 		req.Header.Set("X-FolioChest-Stdio", b.app.mcpTransport.token)
 		req.Header.Set("Connection", "Upgrade")
 		req.Header.Set("Upgrade", "foliochest-stdio")
+		if approval != "" {
+			req.Header.Set("X-FolioChest-Approval", approval)
+		}
 		if err := req.Write(conn); err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +51,7 @@ func modernSession(t *testing.T, b *testBrowser, transport string, options *mcp.
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr = &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token}}, MaxRetries: -1}
+		tr = &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token, approval}}, MaxRetries: -1}
 	}
 	session, err := client.Connect(ctx, tr, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
 	if err != nil {
@@ -98,7 +103,7 @@ func TestModernApprovalAutomatic(t *testing.T) {
 					default:
 						return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}, nil
 					}
-				}})
+				}}, "auto")
 				result, err := session.CallTool(t.Context(), syntheticRead())
 				if err != nil {
 					t.Fatal(err)
@@ -134,8 +139,8 @@ func rawModernOptions() *mcp.ClientOptions {
 func TestModernContinuationBinding(t *testing.T) {
 	b := setupHTTP(t)
 	b.seed()
-	session := modernSession(t, b, "stdio", rawModernOptions())
-	other := modernSession(t, b, "stdio", rawModernOptions())
+	session := modernSession(t, b, "stdio", rawModernOptions(), "auto")
+	other := modernSession(t, b, "stdio", rawModernOptions(), "auto")
 	first, err := session.CallTool(t.Context(), syntheticRead())
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +223,7 @@ func TestModernContinuationInvalidation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			b := setupHTTP(t)
 			original := b.seed()
-			session := modernSession(t, b, "stdio", rawModernOptions())
+			session := modernSession(t, b, "stdio", rawModernOptions(), "auto")
 			first, err := session.CallTool(t.Context(), syntheticRead())
 			if err != nil {
 				t.Fatal(err)
@@ -238,7 +243,7 @@ func TestModernContinuationInvalidation(t *testing.T) {
 				_, err = b.app.Vault.Commit([]vault.Change{{Key: original.Key, ExpectedRevision: original.Revision, ReadPolicy: &deny}}, true, true)
 			case "disconnect":
 				session.Close()
-				session = modernSession(t, b, "stdio", rawModernOptions())
+				session = modernSession(t, b, "stdio", rawModernOptions(), "auto")
 			case "timeout":
 				// Test the same continuation validator with an aged server-side clock value.
 				c := &readContinuations{items: map[string]readContinuation{first.RequestState: {clientID: pending[0].ClientID, requestID: pending[0].ID, arguments: readArgumentsHash(readArgs{Entries: []vault.ReadSpec{{Key: original.Key, IncludeValue: true}}}), created: time.Now().Add(-3 * time.Minute)}}}
@@ -268,7 +273,7 @@ func TestModernContinuationInvalidation(t *testing.T) {
 func TestModernWithoutCapabilityFallsBack(t *testing.T) {
 	b := setupHTTP(t)
 	b.seed()
-	session := modernSession(t, b, "stdio", nil)
+	session := modernSession(t, b, "stdio", nil, "auto")
 	r, err := session.CallTool(t.Context(), syntheticRead())
 	if err != nil {
 		t.Fatal(err)

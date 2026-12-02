@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shenjiecode/keyfolio/internal/access"
+	"github.com/shenjiecode/keyfolio/internal/platform"
 	"github.com/shenjiecode/keyfolio/internal/vault"
 )
 
@@ -38,6 +39,11 @@ func setupHTTP(t *testing.T) *testBrowser {
 		t.Fatal(err)
 	}
 	ts.Config.Handler = app
+	// Tests never open a real system dialog: native mode (the default) meets an
+	// unavailable stub here. Native-specific tests override app.promptApproval.
+	app.promptApproval = func(context.Context, string, string) (platform.ApprovalDecision, error) {
+		return platform.ApprovalDenied, platform.ErrApprovalUnavailable
+	}
 	ts.Start()
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
@@ -163,12 +169,17 @@ func TestNoPublicMCPOrApprovalEndpoint(t *testing.T) {
 	}
 }
 
-type bearerTransport struct{ token string }
+type bearerTransport struct {
+	token, approval string
+}
 
 func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	copyReq := req.Clone(req.Context())
 	copyReq.Header = req.Header.Clone()
 	copyReq.Header.Set("Authorization", "Bearer "+t.token)
+	if t.approval != "" {
+		copyReq.Header.Set("X-FolioChest-Approval", t.approval)
+	}
 	return http.DefaultTransport.RoundTrip(copyReq)
 }
 func toolOutput[T any](t *testing.T, result *mcp.CallToolResult) T {
@@ -197,7 +208,7 @@ func TestMCPDiscoveryApprovalReplaceAndRevoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "keyfolio-test", Version: "1"}, nil)
-	session, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token}}, MaxRetries: -1}, nil)
+	session, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token, "auto"}}, MaxRetries: -1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +310,7 @@ func TestMCPNativeElicitation(t *testing.T) {
 					return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}, nil
 				},
 			})
-			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token}}, MaxRetries: -1}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: b.url + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{token, "auto"}}, MaxRetries: -1}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 			if err != nil {
 				t.Fatal(err)
 			}

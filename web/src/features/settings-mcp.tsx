@@ -13,6 +13,16 @@ export function MCPSettings() {
   const confirm = useConfirm();
   const client = useClient();
   const config = resource.data;
+  // Pure UI state for the copied stdio snippet: never persisted to the backend.
+  const [approval, setApproval] = useState<"native" | "auto" | "web">("native");
+  const stdioConfig = config && {
+    mcpServers: {
+      foliochest: {
+        command: config.command,
+        args: approval === "native" ? config.args : [...config.args, "--approval", approval],
+      },
+    },
+  };
   const change = (mode: "stdio" | "http") => task.run(async (ctx) => {
     if (!(await confirm({
       title: mode === "http" ? "启用 HTTP MCP？" : "切回 stdio？",
@@ -34,10 +44,16 @@ export function MCPSettings() {
           </div>
           {config.mode === "stdio" && <>
             <p className="settings-footnote">保持资料匣运行并解锁，然后将下方配置添加到 AI 客户端：</p>
-            <pre className="path-value">{JSON.stringify({ mcpServers: { foliochest: { command: config.command, args: config.args } } }, null, 2)}</pre>
+            <p className="settings-footnote">默认 stdio 使用本机系统弹窗审批读取与替换（弹窗不可用时回退网页）；偏好客户端原生 elicitation 或仅网页审批的客户端，可在复制前选择 auto 或 web，该选择只影响下方配置，不会写入后端：</p>
+            <div className="inline-actions">
+              <Button variant={approval === "native" ? "default" : "outline"} onClick={() => setApproval("native")}>系统弹窗（默认）</Button>
+              <Button variant={approval === "auto" ? "default" : "outline"} onClick={() => setApproval("auto")}>客户端原生 (auto)</Button>
+              <Button variant={approval === "web" ? "default" : "outline"} onClick={() => setApproval("web")}>仅网页 (web)</Button>
+            </div>
+            <pre className="path-value">{JSON.stringify(stdioConfig, null, 2)}</pre>
             <Button variant="outline" disabled={task.busy} onClick={() => void task.run(async (ctx) => {
               ctx.assert();
-              await navigator.clipboard.writeText(JSON.stringify({ mcpServers: { foliochest: { command: config.command, args: config.args } } }, null, 2));
+              await navigator.clipboard.writeText(JSON.stringify(stdioConfig, null, 2));
             }, () => client.notice("配置已复制。"))}>复制 stdio 配置</Button>
           </>}
         </>}
@@ -96,7 +112,8 @@ function HTTPMCPSettings() {
       <h2>本机 MCP</h2>
       <p className="path-value">{location.origin}/mcp</p>
       <p className="settings-footnote">
-        为每个 AI 客户端创建独立凭据，访问时仍受单条资料权限控制。
+        为每个 AI 客户端创建独立凭据，访问时仍受单条资料权限控制。请求头
+        X-FolioChest-Approval 可选 native（默认）、auto 或 web。
       </p>
       <form
         className="section-action"

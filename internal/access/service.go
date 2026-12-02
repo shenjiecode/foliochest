@@ -89,7 +89,7 @@ func (s *Service) enqueue(clientID, clientName, op string, reads []vault.ReadSpe
 	p := &Pending{ID: ID(), ClientID: clientID, ClientName: clientName, Operation: op, Reads: clone(reads), Changes: clone(changes), CreatedAt: s.now(), ExpiresAt: s.now().Add(requestTTL), State: "pending", generation: s.Vault.Generation()}
 	p.bufferedBytes = len(encoded)
 	s.requests[p.ID] = p
-	return Result{RequestID: p.ID, State: "pending", ApprovalURL: s.approvalURL, Message: "请在 harness 确认框或本地网页批准本次请求，再查询结果。"}, nil
+	return Result{RequestID: p.ID, State: "pending", ApprovalURL: s.approvalURL, Message: "请在系统弹窗或本地网页批准本次请求，再查询结果。"}, nil
 }
 func (s *Service) Read(clientID, clientName string, reads []vault.ReadSpec) (Result, error) {
 	s.mu.Lock()

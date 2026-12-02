@@ -18,7 +18,7 @@ A locally run encrypted vault managed via a browser UI, with per-key AI access c
 - **Local Web UI + Single Binary**: Go backend with an embedded React + TypeScript + shadcn/ui web app; no runtime Node.js or external CDN required.
 - **Plaintext Discovery, Encrypted Payloads**: Argon2id (`64 MiB`, 3 iterations) key derivation + AES-256-GCM encryption for bodies and attachments.
 - **Content & Organization**: Plaintext, Markdown (with safe preview, no HTML/remote image loading), JSON editing assistance, encrypted attachments, single-level groups, history browsing/restore, conflict merging, and soft-delete trash.
-- **Per-Key MCP Permissions**: Independent `allow` / `ask` / `deny` policies for read and replace per key, with client bearer tokens, legacy session form elicitation, MCP `2026-07-28` multi-round-trip read approval, and fallback webpage approval.
+- **Per-Key MCP Permissions**: Independent `allow` / `ask` / `deny` policies for read and replace per key, with client bearer tokens, default native OS dialog approval, optional harness elicitation (`auto`) or webpage-only approval (`web`), and MCP `2026-07-28` multi-round-trip read approval.
 - **Backup & Recovery**: Full encrypted ZIP backup export and validated restore into a new/empty directory.
 - **Device Convenience & Locking**: Optional OS credential storage (Windows Credential Manager / Linux Secret Service), browser remember-me (90 days), user-level login autostart, idle auto-lock, and system lock/sleep event locking.
 
@@ -60,7 +60,7 @@ Closing the browser tab does not stop the background service; use the **Exit** b
 
 1. Start and unlock FolioChest, then copy the default **stdio** configuration from **Settings → MCP**. It runs `foliochest mcp` with the executable path and device directory; no token is needed. Start the application first — the sidecar only forwards to it, and each connection has isolated approvals.
 2. Only explicitly selecting **HTTP (advanced)** enables `/mcp` and token creation. Configure `Authorization: Bearer <token>`. Modes are exclusive; switching locks the vault and invalidates pending approvals.
-3. Per-client approval mode: add `--approval web` to the stdio args (or send the `X-FolioChest-Approval: web` header on HTTP) to route approvals to the local webpage — pending requests immediately return an `approval_url`. This suits clients whose harness has no native MCP elicitation UI (e.g. Antigravity CLI). Only `auto` (default) and `web` are accepted.
+3. Per-client approval mode: stdio `--approval` (or the HTTP `X-FolioChest-Approval` header) accepts `native` (default; empty equals `native`), `auto` (prefer the client harness's native MCP elicitation) and `web` (local webpage only; pending requests immediately return an `approval_url`, suited to clients without a native elicitation UI such as Antigravity CLI); other values are rejected. The default `native` mode shows one local OS confirmation dialog for both reads and replacements (replacements remain reversible via version history); only one dialog is open at a time, and it auto-closes on a webpage decision, vault lock, client disconnect or the 2-minute timeout. Headless or unavailable popups and prompts exceeding the safe display limit fall back to webpage review. The settings page lets you pick the mode before copying the stdio snippet; the choice is connection/request-scoped only and is never persisted to `clients.json` or `mcp-settings.json`.
 
 | Tool | Purpose |
 | --- | --- |
