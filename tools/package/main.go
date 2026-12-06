@@ -264,25 +264,10 @@ func run() error {
 		}
 		binary := "foliochest"
 		ldflags := "-s -w -X github.com/shenjiecode/keyfolio/internal/buildinfo.Version=" + *version
-		resource := "cmd/foliochest/resource_windows_" + target.arch + ".syso"
 		if target.os == "windows" {
-			if _, e := os.Lstat(resource); e == nil {
-				return fmt.Errorf("refusing to overwrite %s", resource)
-			} else if !os.IsNotExist(e) {
-				return e
-			}
-			if err = command(nil, "go", "run", "github.com/akavel/rsrc", "-arch", target.arch, "-ico", "packaging/assets/foliochest.ico", "-o", resource); err != nil {
-				_ = os.Remove(resource)
-				return err
-			}
-			defer os.Remove(resource)
 			binary += ".exe"
-			ldflags += " -H=windowsgui"
 		}
 		err = command([]string{"CGO_ENABLED=0", "GOOS=" + target.os, "GOARCH=" + target.arch}, "go", "build", "-trimpath", "-ldflags", ldflags, "-o", filepath.Join(dir, binary), "./cmd/foliochest")
-		if target.os == "windows" {
-			_ = os.Remove(resource)
-		}
 		if err != nil {
 			return err
 		}
