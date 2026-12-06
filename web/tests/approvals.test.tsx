@@ -87,8 +87,33 @@ try {
   await act(async () => client.refresh());
   await act(async () => late.resolve(json([request])));
   assert.equal(document.querySelector(".approval-notice"), null, "late old-session response restored requests");
+  // Verify create draft (with new group badge) and delete request rendering.
+  pending = [
+    {
+      id: "draft-1",
+      client_name: "Gemini Web",
+      operation: "create",
+      expires_at: new Date(Date.now() + 300000).toISOString(),
+      new_groups: ["新分组A"],
+      creates: [{ key: "draft/note", description: "AI draft", group: "新分组A", value: "Draft body", format: "markdown" }],
+    },
+    {
+      id: "del-1",
+      client_name: "Gemini Web",
+      operation: "delete",
+      expires_at: new Date(Date.now() + 300000).toISOString(),
+      deletes: [{ key: "old/key", expected_revision: "rev123" }],
+    },
+  ];
+  await tick();
+  await click("2 个待处理授权");
+  assert.ok(text().includes("新建草稿"));
+  assert.ok(text().includes("新分组A（新分组）"));
+  assert.ok(text().includes("Draft body"));
+  assert.ok(text().includes("删除申请"));
+  assert.ok(text().includes("old/key"));
 } finally {
   await act(async () => root.unmount());
   history.replaceState(null, "", "/");
 }
-console.log("Independent approval polling, persistent badges, dedicated page, outage and stale-session guards passed.");
+console.log("Independent approval polling, create/delete drafts, persistent badges, dedicated page, outage and stale-session guards passed.");

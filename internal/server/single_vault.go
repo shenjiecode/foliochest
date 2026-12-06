@@ -20,6 +20,7 @@ func (s *Server) boundID() string {
 	}
 	return ""
 }
+
 func (s *Server) bindID(id string) error {
 	if id == "" {
 		return errors.New("无法确认资料库身份")
@@ -38,6 +39,7 @@ func (s *Server) bindID(id string) error {
 	s.knownVault.Store(true)
 	return nil
 }
+
 func (s *Server) initSingleVault() error {
 	raw, err := fsutil.ReadBounded(filepath.Join(s.deviceDir, "single-vault.json"), 4096)
 	if err == nil {
@@ -45,7 +47,7 @@ func (s *Server) initSingleVault() error {
 			VaultID string `json:"vault_id"`
 		}
 		if json.Unmarshal(raw, &saved) != nil || saved.VaultID == "" {
-			return errors.New("本机单库绑定记录损坏，请保留配置并检查文件")
+			return errors.New("服务端单库绑定记录损坏，请保留配置并检查文件")
 		}
 		s.singleVaultID.Store(saved.VaultID)
 		s.knownVault.Store(true)
@@ -55,51 +57,44 @@ func (s *Server) initSingleVault() error {
 	status := s.Vault.Status()
 	if status.Exists {
 		id, err := vault.IdentityAt(status.Directory)
-		// Keep the recovery screen available for a damaged/missing header.
 		if err == nil {
 			return s.bindID(id)
 		}
 	}
 	return nil
 }
+
 func (s *Server) hasBoundVault() bool {
 	return s.knownVault.Load() || s.boundID() != "" || s.Vault.Status().Exists
 }
 
 // Activation is a maintenance operation, never a routine vault switch.
 // The validated copy remains on disk on failure; original data is never deleted.
-func (s *Server) activateSingleVault(w http.ResponseWriter, r *http.Request, target, id string, gen uint64) error {
+func (s *Server) activateSingleVault(target, id string, gen uint64) error {
 	if s.Vault.Generation() != gen {
 		return errors.New("资料库状态已变化；目标副本已保留，未更改保存位置")
 	}
 	if err := s.bindID(id); err != nil {
 		return err
 	}
-	s.device.mu.Lock()
-	warning, err := s.disableDevice(r.Context())
-	s.device.notice = warning
-	s.device.mu.Unlock()
-	s.clearTrustCookie(w)
-	if err != nil {
-		return err
-	}
 	if s.Vault.Generation() != gen {
 		return errors.New("资料库状态已变化；目标副本已保留，未更改保存位置")
 	}
 	oldDirectory := s.Vault.Status().Directory
-	if err = s.saveLocation(target); err != nil {
+	if err := s.saveLocation(target); err != nil {
 		return errors.New("目标资料已准备好，但保存位置失败；原位置未变更")
 	}
-	if err = s.Vault.SelectDirectory(target); err != nil {
+	if err := s.Vault.SelectDirectory(target); err != nil {
 		s.Access.Lock()
 		if rollbackErr := s.saveLocation(oldDirectory); rollbackErr != nil {
-			return errors.New("位置更新及回退失败，请检查本机 location.json；原资料未删除")
+			return errors.New("位置更新及回退失败，请检查 location.json；原资料未删除")
 		}
 		return err
 	}
 	s.Access.Sweep()
 	return nil
 }
+
 func (s *Server) migrateVault(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "POST") {
 		return
@@ -138,7 +133,6 @@ func (s *Server) migrateVault(w http.ResponseWriter, r *http.Request) {
 	}
 	s.groupMu.Lock()
 	defer s.groupMu.Unlock()
-	// Capture local group names before locking; they are not part of the ZIP.
 	var reg groupRegistry
 	if s.Vault.Status().Format >= 3 {
 		_, reg, _, err = s.loadGroupRegistry()
@@ -156,9 +150,7 @@ func (s *Server) migrateVault(w http.ResponseWriter, r *http.Request) {
 	completed := false
 	defer func() {
 		if !completed {
-			s.device.mu.Lock()
-			s.device.notice = "迁移未完成，资料库已锁定。原文件未删除；请检查当前保存位置、目标目录及权限后重新解锁。"
-			s.device.mu.Unlock()
+			s.setNotice("迁移未完成，资料库已锁定。原文件未删除；请检查当前保存位置、目标目录及权限后重新解锁。")
 		}
 	}()
 	s.Access.Sweep()
@@ -174,13 +166,11 @@ func (s *Server) migrateVault(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err = s.activateSingleVault(w, r, target, id, gen); err != nil {
+	if err = s.activateSingleVault(target, id, gen); err != nil {
 		apiError(w, err, 409)
 		return
 	}
 	completed = true
-	s.device.mu.Lock()
-	s.device.notice = "保存位置已迁移，原目录已保留；自动解锁已关闭，请重新解锁。" + s.device.notice
-	s.device.mu.Unlock()
+	s.setNotice("保存位置已迁移，原目录已保留，请重新解锁。")
 	writeJSON(w, map[string]bool{"ok": true})
 }

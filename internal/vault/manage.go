@@ -82,6 +82,199 @@ func (v *Vault) Delete(in DeleteChange) (Summary, error) {
 	m.UpdatedAt = stamp()
 	return v.publishOne(m, Document{Format: "text", Attachments: []Attachment{}})
 }
+
+// CheckCreates validates a batch of AI-proposed new entries without mutating the vault.
+// It returns any non-empty group names that do not yet exist in the vault.
+func (v *Vault) CheckCreates(items []CreateEntry) ([]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.fresh(); err != nil {
+		return nil, err
+	}
+	return v.checkCreates(items)
+}
+
+func (v *Vault) checkCreates(items []CreateEntry) ([]string, error) {
+	if len(items) == 0 || len(items) > MaxBatchEntries {
+		return nil, errors.New("每次创建需包含 1–20 个条目")
+	}
+	existingGroups := map[string]bool{}
+	for _, g := range v.groupCatalog() {
+		if g.Name != "" {
+			existingGroups[g.Name] = true
+		}
+	}
+	seen := map[string]bool{}
+	newGroupSet := map[string]bool{}
+	totalBytes := 0
+	for _, c := range items {
+		if seen[c.Key] {
+			return nil, errors.New("请求中 key 重复")
+		}
+		seen[c.Key] = true
+		if v.items[c.Key] != nil {
+			if v.items[c.Key].state == "deleted" {
+				return nil, errors.New("目标 key 已被回收站条目占用，请更换名称或在网页恢复")
+			}
+			return nil, errors.New("目标 key 已存在，请更换名称或使用替换工具")
+		}
+		if c.Group != "" {
+			if v.cfg.Format < 3 {
+				return nil, ErrGroupUpgrade
+			}
+			if err := validateGroup(c.Group); err != nil {
+				return nil, err
+			}
+			if !existingGroups[c.Group] {
+				newGroupSet[c.Group] = true
+			}
+		}
+		format := c.Format
+		if format == "" {
+			format = "text"
+		}
+		atts := c.Attachments
+		if atts == nil {
+			atts = []Attachment{}
+		}
+		m := Metadata{
+			EntryID:     newID(),
+			Revision:    newID(),
+			Parents:     []string{},
+			Key:         c.Key,
+			Description: c.Description,
+			Group:       c.Group,
+			ReadPolicy:  Ask,
+			WritePolicy: Ask,
+			UpdatedAt:   stamp(),
+		}
+		d := Document{Value: c.Value, Format: format, Attachments: atts}
+		if err := validateMetadata(m); err != nil {
+			return nil, err
+		}
+		if err := validateDocument(d); err != nil {
+			return nil, err
+		}
+		totalBytes += len(d.Value)
+		for _, a := range d.Attachments {
+			totalBytes += len(a.Data)
+		}
+		if totalBytes > MaxPayloadBytes {
+			return nil, errors.New("批次内容超过 8 MiB，请拆分")
+		}
+	}
+	newGroups := make([]string, 0, len(newGroupSet))
+	for g := range newGroupSet {
+		newGroups = append(newGroups, g)
+	}
+	sort.Strings(newGroups)
+	return newGroups, nil
+}
+
+// CommitCreates publishes an approved batch of newly created entries with read/write policies forced to ask.
+func (v *Vault) CommitCreates(items []CreateEntry) ([]Summary, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.fresh(); err != nil {
+		return nil, err
+	}
+	if _, err := v.checkCreates(items); err != nil {
+		return nil, err
+	}
+	b := batch{batchHeader: batchHeader{Format: v.cfg.Format, VaultID: v.cfg.VaultID, BatchID: newID(), Changes: []Metadata{}}}
+	docs := make([]Document, 0, len(items))
+	for _, c := range items {
+		format := c.Format
+		if format == "" {
+			format = "text"
+		}
+		atts := c.Attachments
+		if atts == nil {
+			atts = []Attachment{}
+		}
+		m := Metadata{
+			EntryID:     newID(),
+			Revision:    newID(),
+			Parents:     []string{},
+			Key:         c.Key,
+			Description: c.Description,
+			Group:       c.Group,
+			ReadPolicy:  Ask,
+			WritePolicy: Ask,
+			UpdatedAt:   stamp(),
+		}
+		d := Document{Value: c.Value, Format: format, Attachments: atts}
+		b.Changes = append(b.Changes, m)
+		docs = append(docs, d)
+	}
+	return v.publishBatch(b, docs)
+}
+
+// CheckDeletes validates a batch of deletion requests bound to expected revisions.
+func (v *Vault) CheckDeletes(items []DeleteRequest, human bool) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.fresh(); err != nil {
+		return err
+	}
+	return v.checkDeletes(items, human)
+}
+
+func (v *Vault) checkDeletes(items []DeleteRequest, human bool) error {
+	if v.cfg.Format < 2 {
+		return ErrUpgrade
+	}
+	if len(items) == 0 || len(items) > MaxBatchEntries {
+		return errors.New("每次删除需包含 1–20 个条目")
+	}
+	seen := map[string]bool{}
+	for _, d := range items {
+		if seen[d.Key] {
+			return errors.New("请求中 key 重复")
+		}
+		seen[d.Key] = true
+		x, err := v.ready(d.Key)
+		if err != nil {
+			return err
+		}
+		if d.ExpectedRevision == "" || d.ExpectedRevision != x.meta.Revision {
+			return ErrConflict
+		}
+		if !human && x.meta.WritePolicy == Deny {
+			return ErrDenied
+		}
+	}
+	return nil
+}
+
+// CommitDeletes writes an atomic batch of tombstone records moving the targets to trash.
+func (v *Vault) CommitDeletes(items []DeleteRequest, human bool) ([]Summary, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.fresh(); err != nil {
+		return nil, err
+	}
+	if err := v.checkDeletes(items, human); err != nil {
+		return nil, err
+	}
+	b := batch{batchHeader: batchHeader{Format: v.cfg.Format, VaultID: v.cfg.VaultID, BatchID: newID(), Changes: []Metadata{}}}
+	docs := make([]Document, 0, len(items))
+	for _, d := range items {
+		x, err := v.ready(d.Key)
+		if err != nil {
+			return nil, err
+		}
+		m := x.meta
+		m.Key = d.Key
+		m.Parents = []string{x.meta.Revision}
+		m.Revision = newID()
+		m.Deleted = true
+		m.UpdatedAt = stamp()
+		b.Changes = append(b.Changes, m)
+		docs = append(docs, Document{Format: "text", Attachments: []Attachment{}})
+	}
+	return v.publishBatch(b, docs)
+}
 func (v *Vault) publishOne(m Metadata, doc Document) (Summary, error) {
 	b := batch{batchHeader: batchHeader{Format: v.cfg.Format, VaultID: v.cfg.VaultID, BatchID: newID(), Changes: []Metadata{m}}}
 	out, err := v.publishBatch(b, []Document{doc})

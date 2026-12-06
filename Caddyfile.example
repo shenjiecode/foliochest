@@ -1,0 +1,4 @@
+# 示例 Caddyfile：为 FolioChest 提供自动 HTTPS 反向代理
+vault.example.com {
+    reverse_proxy 127.0.0.1:7463
+}

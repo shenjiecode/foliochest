@@ -89,6 +89,18 @@ type Change struct {
 	ReadPolicy       *Policy       `json:"read_policy,omitempty"`
 	WritePolicy      *Policy       `json:"write_policy,omitempty"`
 }
+type CreateEntry struct {
+	Key         string       `json:"key"`
+	Description string       `json:"description"`
+	Group       string       `json:"group,omitempty"`
+	Value       string       `json:"value"`
+	Format      string       `json:"format,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+type DeleteRequest struct {
+	Key              string `json:"key"`
+	ExpectedRevision string `json:"expected_revision"`
+}
 type ReadSpec struct {
 	Key            string   `json:"key"`
 	Revision       string   `json:"revision,omitempty"`

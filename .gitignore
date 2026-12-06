@@ -1,5 +1,7 @@
 # Local data and sensitive runtime state
 /.local/
+/data/
+Caddyfile
 .env
 .env.*
 *.pem

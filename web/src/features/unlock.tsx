@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { ArrowRight, FolderClosed, FolderOpen } from "lucide-react";
+import { ArrowRight, FolderClosed } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Brand, Field } from "@/components/common";
 import { ErrorNotice, Modal, Notice, useConfirm } from "@/components/forms";
 import { useTask } from "@/lib/hooks";
-import { useQuit } from "@/components/exit-app";
 import { readFile } from "@/lib/files";
 import { type AppState, type VaultAction, vaultName } from "@/lib/types";
 
@@ -14,29 +13,19 @@ export function validatePassword(value: string, repeat: string) {
   if ([...value].length < 12 || new TextEncoder().encode(value).length > 1024)
     throw new Error("主密码至少 12 个字符，最多 1024 字节");
 }
+
 export function Unlock({ state }: { state: AppState }) {
   const [password, setPassword] = useState(""),
     [flow, setFlow] = useState<VaultAction | null>(null),
-    task = useTask(),
-    exit = useQuit();
+    task = useTask();
   const selected = !!state.vault.directory;
   const exists = state.vault.exists;
   const configured = state.configured ?? (selected || exists);
-  const blocked =
-    state.system.enabled && (state.system.locked || state.system.sleeping);
   return (
     <main className="lock-screen">
       <header className="lock-topbar">
         <Brand />
-        <Button
-          variant="ghost"
-          disabled={task.busy || exit.busy}
-          onClick={() => void exit.quit()}
-        >
-          退出资料匣
-        </Button>
       </header>
-      <ErrorNotice message={exit.error} />
       <div className="lock-center scroll-region">
         <section className="unlock-card">
           <div className="vault-emblem">
@@ -52,11 +41,11 @@ export function Unlock({ state }: { state: AppState }) {
               ? "解锁资料匣"
               : configured
                 ? "找不到资料文件"
-                : "开始使用资料匣"}
+                : "初始化资料匣服务"}
           </h1>
           {!configured && (
             <p className="field-note">
-              本地加密资料库，设置一个主密码即可开始。
+              自托管加密资料库与远程 MCP 服务，配置目录并设置主密码即可开始。
             </p>
           )}
           {selected && (
@@ -81,7 +70,7 @@ export function Unlock({ state }: { state: AppState }) {
                 });
               }}
             >
-              <fieldset disabled={task.busy || blocked}>
+              <fieldset disabled={task.busy}>
                 <Field id="unlock-password" label="主密码">
                   <Input
                     id="unlock-password"
@@ -94,7 +83,7 @@ export function Unlock({ state }: { state: AppState }) {
                   />
                 </Field>
                 <Button className="unlock-submit" type="submit">
-                  {task.busy ? "正在解锁…" : "解锁"}
+                  {task.busy ? "正在解锁…" : "登录并解锁"}
                   <ArrowRight />
                 </Button>
               </fieldset>
@@ -104,7 +93,7 @@ export function Unlock({ state }: { state: AppState }) {
             <div className="onboarding-actions">
               {selected && (
                 <p className="field-note">
-                  原位置没有找到资料库，请检查目录、权限或同步状态。
+                  原位置没有找到资料库，请检查服务端目录、权限或挂载卷。
                 </p>
               )}
               <Button onClick={() => setFlow(configured ? "open" : "create")}>
@@ -127,18 +116,8 @@ export function Unlock({ state }: { state: AppState }) {
               )}
             </div>
           )}
-          {state.system.enabled &&
-            (blocked || (selected && !state.system.available)) && (
-              <Notice>
-                {blocked
-                  ? "系统会话仍处于锁定或休眠状态，请先解锁系统。"
-                  : state.system.message}
-              </Notice>
-            )}
-          {state.system.lock_reason && (
-            <p className="field-note">{state.system.lock_reason}</p>
-          )}
-          {state.device_notice && <Notice>{state.device_notice}</Notice>}
+          {state.lock_reason && <Notice>{state.lock_reason}</Notice>}
+          {state.notice && <Notice>{state.notice}</Notice>}
           <div className="unlock-links">
             <button disabled={task.busy} onClick={() => setFlow("restore")}>
               从备份恢复
@@ -171,9 +150,8 @@ export function VaultFlow({
     [repeat, setRepeat] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const task = useTask(),
-    picker = useTask(),
     confirm = useConfirm();
-  const busy = task.busy || picker.busy;
+  const busy = task.busy;
   const creating = kind === "create";
   const migrating = kind === "migrate";
   const passwordStep = creating && stage === "password";
@@ -184,25 +162,10 @@ export function VaultFlow({
       : passwordStep
         ? "设置主密码"
         : creating
-          ? "选择新资料库目录"
+          ? "指定新资料库目录"
           : state.configured
             ? "重新定位原资料库"
             : "接入已有资料库";
-  const browse = () =>
-    picker.run(
-      async (ctx) => {
-        return ctx.request<{ cancelled: boolean; directory?: string }>(
-          "/api/directory/pick",
-          { directory },
-        );
-      },
-      (result) => {
-        if (!result.cancelled && result.directory) {
-          setDirectory(result.directory);
-          task.clearError();
-        }
-      },
-    );
   const back = () => {
     setPassword("");
     setRepeat("");
@@ -215,7 +178,6 @@ export function VaultFlow({
       if (directory.trim()) {
         setStage("password");
         task.clearError();
-        picker.clearError();
       }
       return;
     }
@@ -330,44 +292,26 @@ export function VaultFlow({
           ) : (
             <Field
               id="vault-directory"
-              label="资料库目录"
+              label="服务端资料库目录"
               note={
                 creating || kind === "restore" || migrating
-                  ? "选择新文件夹或空文件夹"
-                  : "选择包含 vault.json 的文件夹"
+                  ? "填写服务端上的新目录或空目录绝对路径"
+                  : "填写服务端上包含 vault.json 的目录绝对路径"
               }
             >
-              <div className="directory-input">
-                <Input
-                  id="vault-directory"
-                  className="path-value"
-                  value={directory}
-                  placeholder="选择文件夹，或输入绝对路径"
-                  required
-                  onChange={(e) => {
-                    setDirectory(e.target.value);
-                    task.clearError();
-                    picker.clearError();
-                  }}
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void browse()}
-                >
-                  <FolderOpen />
-                  {picker.busy ? "等待选择…" : "选择文件夹"}
-                </Button>
-              </div>
-              {picker.busy && (
-                <p className="field-note" role="status">
-                  请在系统窗口中选择文件夹。
-                </p>
-              )}
-              <ErrorNotice message={picker.error} />
+              <Input
+                id="vault-directory"
+                className="path-value"
+                value={directory}
+                placeholder="例如：/data/vault"
+                required
+                onChange={(e) => {
+                  setDirectory(e.target.value);
+                  task.clearError();
+                }}
+                spellCheck={false}
+                autoComplete="off"
+              />
             </Field>
           )}
           {(passwordStep || !creating) && (

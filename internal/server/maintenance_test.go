@@ -88,7 +88,7 @@ func TestIdleLockIgnoresPollingAndInvalidatesApproval(t *testing.T) {
 	b.app.idle.mu.Lock()
 	b.app.idle.now = func() time.Time { return clock }
 	b.app.idle.mu.Unlock()
-	code, _ := b.request("POST", "/api/settings", DeviceSettings{IdleLockMinutes: 1}, b.csrf)
+	code, _ := b.request("POST", "/api/settings", ServerSettings{InactivityLockDays: 7}, b.csrf)
 	if code != 200 {
 		t.Fatal(code)
 	}
@@ -97,7 +97,7 @@ func TestIdleLockIgnoresPollingAndInvalidatesApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.app.idle.mu.Lock()
-	clock = clock.Add(45 * time.Second)
+	clock = clock.Add(6 * 24 * time.Hour)
 	b.app.idle.mu.Unlock()
 	for _, route := range []string{"/api/state", "/api/entries", "/api/approvals"} {
 		code, _ = b.request("GET", route, nil, "")
@@ -106,17 +106,17 @@ func TestIdleLockIgnoresPollingAndInvalidatesApproval(t *testing.T) {
 		}
 	}
 	b.app.idle.mu.Lock()
-	clock = clock.Add(16 * time.Second)
+	clock = clock.Add(25 * time.Hour)
 	b.app.idle.mu.Unlock()
 	code, _ = b.request("GET", "/api/entries", nil, "")
 	if code != 401 || !b.app.Vault.Locked() {
 		t.Fatal("poll kept vault unlocked")
 	}
 	if err = b.app.Access.Decide(pending.RequestID, true); err == nil {
-		t.Fatal("approval survived idle lock")
+		t.Fatal("approval survived inactivity lock")
 	}
 	saved, err := loadIdle(b.app.deviceDir)
-	if err != nil || saved.settings.IdleLockMinutes != 1 {
+	if err != nil || saved.settings.InactivityLockDays != 7 {
 		t.Fatal(saved, err)
 	}
 }
@@ -126,25 +126,25 @@ func TestHumanActivityExtendsIdleDeadline(t *testing.T) {
 	b.app.idle.mu.Lock()
 	b.app.idle.now = func() time.Time { return clock }
 	b.app.idle.mu.Unlock()
-	code, _ := b.request("POST", "/api/settings", DeviceSettings{IdleLockMinutes: 1}, b.csrf)
+	code, _ := b.request("POST", "/api/settings", ServerSettings{InactivityLockDays: 7}, b.csrf)
 	if code != 200 {
 		t.Fatal(code)
 	}
 	b.app.idle.mu.Lock()
-	clock = clock.Add(45 * time.Second)
+	clock = clock.Add(6 * 24 * time.Hour)
 	b.app.idle.mu.Unlock()
 	code, _ = b.request("POST", "/api/activity", map[string]any{}, b.csrf)
 	if code != 200 {
 		t.Fatal(code)
 	}
 	b.app.idle.mu.Lock()
-	clock = clock.Add(45 * time.Second)
+	clock = clock.Add(6 * 24 * time.Hour)
 	b.app.idle.mu.Unlock()
 	code, _ = b.request("GET", "/api/entries", nil, "")
 	if code != 200 {
 		t.Fatal("activity ignored", code)
 	}
-	code, _ = b.request("POST", "/api/settings", DeviceSettings{IdleLockMinutes: -1}, b.csrf)
+	code, _ = b.request("POST", "/api/settings", ServerSettings{InactivityLockDays: -1}, b.csrf)
 	if code != 400 {
 		t.Fatal(code)
 	}

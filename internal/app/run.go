@@ -1,4 +1,4 @@
-// Package app runs the FolioChest local service.
+// Package app runs the FolioChest remote web + MCP server.
 package app
 
 import (
@@ -8,117 +8,122 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/shenjiecode/keyfolio/internal/buildinfo"
 	"github.com/shenjiecode/keyfolio/internal/platform"
 	"github.com/shenjiecode/keyfolio/internal/server"
-	"github.com/shenjiecode/keyfolio/internal/updater"
 	"github.com/shenjiecode/keyfolio/internal/vault"
 	"github.com/shenjiecode/keyfolio/web"
 )
 
 func Run() {
-	if len(os.Args) == 3 && os.Args[1] == "internal-install-update" {
-		if err := runUpdateHelper(os.Args[2]); err != nil {
-			reportUpdateFailure(err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "mcp" {
-		if err := runStdio(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
 	if err := run(); err != nil {
-		platform.ShowLaunchError(err.Error())
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func resolvePublicURL(explicit string, listenAddr net.Addr) (string, error) {
+	if raw := strings.TrimRight(strings.TrimSpace(explicit), "/"); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", errors.New("--public-url 必须是完整的 http:// 或 https:// 根地址（不含路径），例如 https://vault.example.com")
+		}
+		return u.Scheme + "://" + u.Host, nil
+	}
+	host, port, err := net.SplitHostPort(listenAddr.String())
+	if err != nil {
+		return "", err
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
+}
+
 func run() error {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
-		return err
+		configDir = "."
 	}
-	// Keep the legacy default path so upgrading does not orphan device state.
-	device := flag.String("device-dir", filepath.Join(configDir, "keyfolio"), "本机配置目录，不参与同步")
-	root := flag.String("vault", "", "资料库目录；也可以在网页选择")
-	listen := flag.String("listen", "127.0.0.1:7463", "仅限回环地址")
-	background := flag.Bool("background", false, "只启动后台服务，不打开浏览器（登录自启动使用）")
+	// Keep the legacy default directory name so existing installations migrate cleanly.
+	defaultDataDir := envOr("FOLIOCHEST_DATA_DIR", filepath.Join(configDir, "keyfolio"))
+	dataDir := flag.String("data-dir", defaultDataDir, "服务端配置目录（不放入资料库目录内）")
+	deviceAlias := flag.String("device-dir", "", "兼容参数，等同于 --data-dir")
+	root := flag.String("vault", envOr("FOLIOCHEST_VAULT", ""), "资料库目录；也可在网页中初始化或指定")
+	listen := flag.String("listen", envOr("FOLIOCHEST_LISTEN", "0.0.0.0:7463"), "监听地址，例如 0.0.0.0:7463 或 127.0.0.1:7463")
+	publicURL := flag.String("public-url", envOr("FOLIOCHEST_PUBLIC_URL", ""), "对外访问的根地址（推荐配置 HTTPS 反代域名，如 https://vault.example.com）")
 	flag.Parse()
-	*device, err = platform.Canonical(*device)
+
+	chosenDataDir := *dataDir
+	if strings.TrimSpace(*deviceAlias) != "" {
+		chosenDataDir = *deviceAlias
+	}
+	chosenDataDir, err = platform.Canonical(chosenDataDir)
 	if err != nil {
 		return err
 	}
-	host, _, err := net.SplitHostPort(*listen)
-	if err != nil {
-		return err
+	if _, _, err := net.SplitHostPort(*listen); err != nil {
+		return fmt.Errorf("无效的 --listen 地址 %q: %w", *listen, err)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("只允许显式回环 IP，例如 127.0.0.1:7463")
-	}
-	selectedRoot, err := resolveVaultDirectory(*root, *device)
+	selectedRoot, err := resolveVaultDirectory(*root, chosenDataDir)
 	if err != nil {
 		return err
 	}
 	if selectedRoot != "" {
-		if err = platform.SeparateDirectories(selectedRoot, *device); err != nil {
+		if err = platform.SeparateDirectories(selectedRoot, chosenDataDir); err != nil {
 			return err
 		}
 	}
-	owner, locked, err := acquireInstance(*device)
+	owner, locked, err := acquireInstance(chosenDataDir)
 	if err != nil {
 		return err
 	}
 	if !locked {
-		address, err := existingInstance(*device)
-		if err != nil {
-			return err
-		}
-		if *root != "" {
-			return errors.New("这个本机配置已有资料匣进程；请打开已有网页；如需变更保存位置，请使用设置中的迁移操作")
-		}
-		if !*background {
-			return platform.OpenBrowser(address)
-		}
-		return nil
+		return errors.New("该配置目录已有运行中的 FolioChest 服务实例")
 	}
 	defer owner.close()
-	*root = selectedRoot
+
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
-		return fmt.Errorf("无法监听 %s；地址可能被其他程序或旧版本占用，请先关闭旧进程或指定其他 --listen 地址：%w", *listen, err)
+		return fmt.Errorf("无法监听 %s：%w", *listen, err)
 	}
 	defer listener.Close()
-	baseURL := "http://" + listener.Addr().String()
-	v := vault.New(*root)
-	app, err := server.New(v, *device, baseURL, web.Files())
+
+	baseURL, err := resolvePublicURL(*publicURL, listener.Addr())
 	if err != nil {
 		return err
 	}
+	v := vault.New(selectedRoot)
+	app, err := server.New(v, chosenDataDir, baseURL, web.Files())
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err = owner.publish(baseURL); err != nil {
-		return err
+
+	srv := &http.Server{
+		Handler:           app,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
 	}
-	app.LauncherToken = owner.info.Token
-	if err = app.PublishStdioBridge(); err != nil {
-		return err
-	}
-	defer app.CloseStdioBridge()
-	app.Shutdown = stop
-	app.InstallUpdate = func(pkg updater.Package) error { return prepareUpdate(*device, pkg) }
-	srv := &http.Server{Handler: app, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
-	app.StartSystemMonitor(ctx)
-	app.TryAutoUnlock(ctx)
+
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -129,7 +134,6 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				app.SystemHeartbeat()
 				app.ExpireIdle()
 				app.Access.Sweep()
 				if !v.Locked() {
@@ -138,6 +142,7 @@ func run() error {
 			}
 		}
 	}()
+
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
@@ -149,26 +154,14 @@ func run() error {
 			_ = srv.Close()
 		}
 	}()
-	if !*background {
-		go func() {
-			// Confirm our authenticated readiness endpoint, not merely an occupied port.
-			address, e := existingInstance(*device)
-			if ctx.Err() != nil {
-				return
-			}
-			if e == nil {
-				e = platform.OpenBrowser(address)
-			}
-			if e != nil {
-				platform.ShowLaunchError("资料匣已启动，但无法自动打开浏览器。请手动访问 " + baseURL)
-			}
-		}()
-	}
-	displayRoot := *root
+
+	displayRoot := selectedRoot
 	if displayRoot == "" {
 		displayRoot = "尚未选择资料库"
 	}
-	fmt.Printf("资料匣 / FolioChest %s\n网页: %s\n资料库: %s\n关闭网页不会退出后台；请使用网页中的退出按钮。\n", buildinfo.Version, baseURL, displayRoot)
+	fmt.Printf("资料匣 / FolioChest Server %s\n监听: %s\n公网地址: %s\n远程 MCP: %s/mcp\n资料库: %s\n重启后需在网页端输入主密码解锁一次。\n",
+		buildinfo.Version, listener.Addr().String(), baseURL, baseURL, displayRoot)
+
 	err = srv.Serve(listener)
 	stop()
 	<-shutdownDone

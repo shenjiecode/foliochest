@@ -25,15 +25,10 @@ export type AppState = {
   configured?: boolean;
   csrf: string;
   version: string;
-  device_notice: string;
-  system: {
-    available: boolean;
-    locked: boolean;
-    sleeping: boolean;
-    enabled: boolean;
-    message: string;
-    lock_reason: string;
-  };
+  public_url?: string;
+  notice?: string;
+  lock_reason?: string;
+  inactivity_lock_days?: number;
   vault: {
     format: number;
     directory: string;
@@ -64,8 +59,9 @@ export type History = {
 export type Pending = {
   id: string;
   client_name: string;
-  operation: string;
+  operation: "read" | "replace" | "create" | "delete" | string;
   expires_at: string;
+  new_groups?: string[];
   reads?: {
     key: string;
     revision?: string;
@@ -81,21 +77,41 @@ export type Pending = {
     format?: string;
     attachments?: Attachment[];
   }[];
+  creates?: {
+    key: string;
+    description: string;
+    group?: string;
+    value: string;
+    format?: string;
+    attachments?: Attachment[];
+  }[];
+  deletes?: {
+    key: string;
+    expected_revision: string;
+  }[];
 };
 export type Client = { id: string; name: string; created_at: string };
-export type Security = {
-  idle_lock_minutes: number;
-  lock_on_system_events: boolean;
+export type OAuthClient = {
+  id: string;
+  name: string;
+  redirect_uris: string[];
+  created_at: string;
+  last_used_at?: string;
 };
-export type Device = {
-  auto_unlock: boolean;
-  matches_vault: boolean;
-  remembered_browser: boolean;
-  cleanup_pending: boolean;
-  provider: string;
-  startup: { supported: boolean; enabled: boolean; current: boolean };
-  startup_error: string;
-  notice: string;
+export type Security = {
+  inactivity_lock_days: number;
+  last_activity?: string;
+};
+export type FeishuSettings = {
+  enabled: boolean;
+  app_id: string;
+  app_secret_set: boolean;
+  receive_id_type: string;
+  receive_id: string;
+  verification_token_set: boolean;
+  encrypt_key_set: boolean;
+  base_url: string;
+  callback_url: string;
 };
 export type VaultAction = "open" | "create" | "restore" | "migrate";
 export const policyLabels: Record<Policy, string> = {

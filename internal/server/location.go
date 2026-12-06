@@ -42,6 +42,7 @@ func (s *Server) saveLocation(directory string) error {
 	raw, _ := json.Marshal(map[string]string{"directory": filepath.Clean(directory)})
 	return fsutil.WriteFile(filepath.Join(s.deviceDir, "location.json"), raw)
 }
+
 func (s *Server) createVault(directory, password string, session *webSession) error {
 	if s.hasBoundVault() {
 		return errSingleVault
@@ -50,7 +51,7 @@ func (s *Server) createVault(directory, password string, session *webSession) er
 		return errors.New("请先解锁当前网页会话")
 	}
 	if !filepath.IsAbs(directory) {
-		return errors.New("请先选择新资料库的绝对目录路径")
+		return errors.New("请先填写新资料库的绝对目录路径")
 	}
 	target, err := platform.Canonical(directory)
 	if err != nil {
@@ -70,21 +71,30 @@ func (s *Server) createVault(directory, password string, session *webSession) er
 	if err := platform.SeparateDirectories(target, s.deviceDir); err != nil {
 		return err
 	}
-	err = s.unlockWith(func() error { return s.Vault.CreateAt(target, password) })
-	// A system event may lock a newly created vault. Still remember its location,
-	// never present it as an unselected/empty destination on restart.
+	if err = s.Vault.CreateAt(target, password); err != nil {
+		return err
+	}
+	b, err := s.Vault.Binding()
+	if err == nil {
+		err = s.bindID(b.VaultID)
+	}
+	if err != nil {
+		s.Access.Lock()
+		return err
+	}
+	s.setLockReason("")
 	if status := s.Vault.Status(); status.Directory == target && status.Exists {
 		s.knownVault.Store(true)
 		if saveErr := s.saveLocation(target); saveErr != nil {
 			s.Access.Lock()
-			return errors.New("资料库已创建，但本机位置保存失败；请检查本机配置目录权限，并手动打开所选目录")
+			return errors.New("资料库已创建，但位置保存失败；请检查服务端配置目录权限")
 		}
 		s.Access.Sweep()
 	}
-	return err
+	return nil
 }
 
-func (s *Server) selectVault(w http.ResponseWriter, r *http.Request, session *webSession) {
+func (s *Server) selectVault(w http.ResponseWriter, r *http.Request, sessionID string, session *webSession) {
 	if !method(w, r, "POST") {
 		return
 	}
@@ -126,7 +136,7 @@ func (s *Server) selectVault(w http.ResponseWriter, r *http.Request, session *we
 		apiError(w, err, 400)
 		return
 	}
-	if err = s.activateSingleVault(w, r, in.Directory, b.VaultID, s.Vault.Generation()); err != nil {
+	if err = s.activateSingleVault(in.Directory, b.VaultID, s.Vault.Generation()); err != nil {
 		apiError(w, err, 409)
 		return
 	}
@@ -135,11 +145,9 @@ func (s *Server) selectVault(w http.ResponseWriter, r *http.Request, session *we
 		return
 	}
 	s.mu.Lock()
-	if cookie, e := r.Cookie("kf_session"); e == nil {
-		if ss, ok := s.sessions[cookie.Value]; ok {
-			ss.Authenticated = true
-			ss.Generation = s.Vault.Generation()
-		}
+	if ss, ok := s.sessions[sessionID]; ok {
+		ss.Authenticated = true
+		ss.Generation = s.Vault.Generation()
 	}
 	s.mu.Unlock()
 	s.activity()

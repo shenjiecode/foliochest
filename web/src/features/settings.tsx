@@ -2,16 +2,15 @@ import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Field, SettingRow } from "@/components/common";
 import { ErrorNotice, Modal, Notice, useConfirm } from "@/components/forms";
 import { useClient, useResource, useTask } from "@/lib/hooks";
 import { download } from "@/lib/files";
 import { type AppState, type Security, type VaultAction } from "@/lib/types";
-import { DeviceSettings } from "./settings-device";
 import { MCPSettings } from "./settings-mcp";
-import { UpdateSettings } from "./settings-update";
+import { FeishuSettingsView } from "./settings-feishu";
 import { validatePassword } from "./unlock";
+
 export function Settings({
   state,
   onOpen,
@@ -31,8 +30,8 @@ export function Settings({
         <TabsList>
           <TabsTrigger value="vault">资料库</TabsTrigger>
           <TabsTrigger value="security">安全</TabsTrigger>
-          <TabsTrigger value="device">设备</TabsTrigger>
-          <TabsTrigger value="mcp">MCP</TabsTrigger>
+          <TabsTrigger value="mcp">远程 MCP</TabsTrigger>
+          <TabsTrigger value="feishu">飞书审批</TabsTrigger>
         </TabsList>
         <TabsContent value="vault" className="settings-body">
           <section className="settings-section">
@@ -84,11 +83,13 @@ export function Settings({
                 恢复
               </Button>
             </SettingRow>
-            <UpdateSettings version={state.version} />
+            <SettingRow title="服务端版本" note="当前运行的 FolioChest 服务端">
+              <span>{state.version}</span>
+            </SettingRow>
           </section>
         </TabsContent>
         <TabsContent value="security" className="settings-body">
-          <SecuritySettings state={state} />
+          <SecuritySettings />
           <section className="settings-section">
             <SettingRow
               title="主密码"
@@ -100,11 +101,11 @@ export function Settings({
             </SettingRow>
           </section>
         </TabsContent>
-        <TabsContent value="device" className="settings-body">
-          <DeviceSettings />
-        </TabsContent>
         <TabsContent value="mcp" className="settings-body">
-          <MCPSettings />
+          <MCPSettings publicURL={state.public_url} />
+        </TabsContent>
+        <TabsContent value="feishu" className="settings-body">
+          <FeishuSettingsView />
         </TabsContent>
       </Tabs>
       {dialog && (
@@ -117,7 +118,8 @@ export function Settings({
     </section>
   );
 }
-function SecuritySettings({ state }: { state: AppState }) {
+
+function SecuritySettings() {
   const resource = useResource<Security>("/api/settings");
   return (
     <section className="settings-section">
@@ -125,68 +127,79 @@ function SecuritySettings({ state }: { state: AppState }) {
       {resource.loading ? (
         <p>正在读取设置…</p>
       ) : (
-        resource.data && <SecurityForm initial={resource.data} state={state} />
+        resource.data && <SecurityForm initial={resource.data} />
       )}
     </section>
   );
 }
-function SecurityForm({
-  initial,
-  state,
-}: {
-  initial: Security;
-  state: AppState;
-}) {
-  const [minutes, setMinutes] = useState(String(initial.idle_lock_minutes)),
-    [system, setSystem] = useState(initial.lock_on_system_events),
+
+function SecurityForm({ initial }: { initial: Security }) {
+  const [days, setDays] = useState(String(initial.inactivity_lock_days)),
     task = useTask(),
     client = useClient();
+  const parsed = Number(days);
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         void task.run(
           async (ctx) => {
-            const n = Number(minutes);
-            if (!Number.isInteger(n) || n < 0 || n > 1440)
-              throw new Error("空闲时间应为 0–1440 分钟");
+            const n = Number(days);
+            if (!Number.isInteger(n) || n < 0 || n > 365)
+              throw new Error("不活跃锁定天数应为 0–365 天（0 表示关闭）");
             await ctx.request("/api/settings", {
-              idle_lock_minutes: n,
-              lock_on_system_events: system,
+              inactivity_lock_days: n,
             });
             await ctx.refresh();
           },
-          () => client.notice("锁定设置已保存。"),
+          () => client.notice("长期不活跃锁定设置已保存。"),
         );
       }}
     >
       <fieldset disabled={task.busy}>
         <SettingRow
-          title="网页空闲锁定"
-          note="无操作超过设定时间后自动锁定，0 为关闭。"
+          title="长期不活跃自动锁库（天）"
+          note="服务重启后需在网页输主密码登录解锁一次；连续超过设定天数无网页登录或 MCP 使用时将自动锁定。"
         >
           <Input
-            aria-label="空闲锁定分钟"
+            aria-label="不活跃锁定天数"
             type="number"
             min={0}
-            max={1440}
+            max={365}
             required
-            value={minutes}
-            onChange={(e) => setMinutes(e.target.value)}
+            value={days}
+            onChange={(e) => setDays(e.target.value)}
             className="minutes-input"
           />
         </SettingRow>
-        <SettingRow
-          title="系统事件锁定"
-          note="锁屏或休眠时自动锁定。"
-        >
-          <Switch
-            aria-label="系统事件锁定"
-            checked={system}
-            onCheckedChange={setSystem}
-          />
-        </SettingRow>
-        <p className="settings-footnote">{state.system.message}</p>
+        <div className="inline-actions section-action">
+          <Button
+            type="button"
+            variant={parsed === 7 ? "default" : "outline"}
+            onClick={() => setDays("7")}
+          >
+            7 天
+          </Button>
+          <Button
+            type="button"
+            variant={parsed === 30 ? "default" : "outline"}
+            onClick={() => setDays("30")}
+          >
+            30 天（默认）
+          </Button>
+          <Button
+            type="button"
+            variant={parsed === 0 ? "default" : "outline"}
+            onClick={() => setDays("0")}
+          >
+            关闭
+          </Button>
+        </div>
+        {initial.last_activity && (
+          <p className="settings-footnote">
+            最近活跃时间：{new Date(initial.last_activity).toLocaleString()}
+          </p>
+        )}
         <Button type="submit" className="section-action">
           {task.busy ? "正在保存…" : "保存锁定设置"}
         </Button>
@@ -195,6 +208,7 @@ function SecurityForm({
     </form>
   );
 }
+
 function PasswordDialog({
   kind,
   format,
@@ -234,7 +248,7 @@ function PasswordDialog({
       <Notice>
         {upgrade
           ? `当前为格式 ${format}，升级后支持分组等新功能，主密码与历史记录保持不变。`
-          : "修改前建议先备份。修改后将锁定资料库，并关闭本机自动解锁。"}
+          : "修改前建议先备份。修改后将锁定资料库，需使用新密码重新登录。"}
       </Notice>
       <form
         id="password-change"
@@ -243,30 +257,28 @@ function PasswordDialog({
           void task.run(async (ctx) => {
             try {
               if (upgrade && !confirmed)
-                throw new Error("请先完成备份并更新其他设备程序");
+                throw new Error("请先确认已备份资料库");
               if (!upgrade) {
                 validatePassword(next, repeat);
                 if (current === next) throw new Error("新主密码不能与当前相同");
                 if (
                   !(await confirm({
                     title: "确认变更主密码？",
-                    description:
-                      "资料库将锁定，自动解锁也会关闭，需用新密码重新解锁。",
+                    description: "资料库将立即锁定，需用新密码重新解锁。",
                   }))
                 )
                   return;
               }
-              const result = await ctx.request<{ warning?: string }>(
+              await ctx.request(
                 upgrade ? "/api/vault/upgrade" : "/api/vault/password",
                 upgrade
                   ? { password: current, confirmed: true, target_format: 3 }
                   : { current_password: current, new_password: next },
               );
               await ctx.refresh(
-                (upgrade
+                upgrade
                   ? "已升级为格式 3，请使用原主密码解锁。"
-                  : "主密码已变更，请使用新密码解锁。") +
-                  (result.warning || ""),
+                  : "主密码已变更，请使用新密码解锁。",
               );
             } finally {
               setCurrent("");
@@ -324,7 +336,7 @@ function PasswordDialog({
                 required
               />
               <span>
-                我已备份资料并更新所有设备上的程序，了解升级后旧版程序将无法打开，确认升级为格式 3。
+                我已备份资料库，了解升级后旧版程序将无法打开，确认升级为格式 3。
               </span>
             </label>
           )}

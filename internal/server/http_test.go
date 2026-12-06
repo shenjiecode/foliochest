@@ -15,7 +15,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shenjiecode/keyfolio/internal/access"
-	"github.com/shenjiecode/keyfolio/internal/platform"
 	"github.com/shenjiecode/keyfolio/internal/vault"
 )
 
@@ -39,11 +38,6 @@ func setupHTTP(t *testing.T) *testBrowser {
 		t.Fatal(err)
 	}
 	ts.Config.Handler = app
-	// Tests never open a real system dialog: native mode (the default) meets an
-	// unavailable stub here. Native-specific tests override app.promptApproval.
-	app.promptApproval = func(context.Context, string, string) (platform.ApprovalDecision, error) {
-		return platform.ApprovalDenied, platform.ErrApprovalUnavailable
-	}
 	ts.Start()
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
@@ -150,9 +144,26 @@ func TestWebAuthenticationAndCSRF(t *testing.T) {
 		t.Fatal("data after lock", code)
 	}
 }
+func openBrowser(t *testing.T, app *Server, baseURL string, cookies []*http.Cookie) *testBrowser {
+	t.Helper()
+	jar, _ := cookiejar.New(nil)
+	browser := &testBrowser{t: t, app: app, http: &http.Client{Jar: jar, Timeout: 10 * time.Second}, url: baseURL}
+	resp, err := browser.http.Get(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	_, data := browser.request("GET", "/api/state", nil, "")
+	var state struct{ CSRF string }
+	if err = json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	browser.csrf = state.CSRF
+	return browser
+}
+
 func TestNoPublicMCPOrApprovalEndpoint(t *testing.T) {
 	b := setupHTTP(t)
-	enableTestHTTP(b)
 	req, _ := http.NewRequest("POST", b.url+"/mcp", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -162,6 +173,9 @@ func TestNoPublicMCPOrApprovalEndpoint(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatal(resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("WWW-Authenticate"), "oauth-protected-resource") {
+		t.Fatalf("missing OAuth discovery WWW-Authenticate header: %q", resp.Header.Get("WWW-Authenticate"))
 	}
 	code, _ := b.request("POST", "/api/approvals/decide", map[string]any{"id": "fake", "accept": true}, "")
 	if code != 403 {
@@ -199,7 +213,6 @@ func toolOutput[T any](t *testing.T, result *mcp.CallToolResult) T {
 }
 func TestMCPDiscoveryApprovalReplaceAndRevoke(t *testing.T) {
 	b := setupHTTP(t)
-	enableTestHTTP(b)
 	original := b.seed()
 	client, token, err := b.app.clients.Add("test harness")
 	if err != nil {
@@ -215,7 +228,7 @@ func TestMCPDiscoveryApprovalReplaceAndRevoke(t *testing.T) {
 	defer session.Close()
 	t.Logf("negotiated protocol: %s", session.InitializeResult().ProtocolVersion)
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 5 {
+	if err != nil || len(tools.Tools) != 7 {
 		t.Fatal(tools, err)
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "discover_entries", Arguments: map[string]any{"query": "deployment"}})
@@ -280,7 +293,6 @@ func TestMCPNativeElicitation(t *testing.T) {
 		t.Run(map[bool]string{true: "accept", false: "decline"}[accept], func(t *testing.T) {
 			b := setupHTTP(t)
 			b.seed()
-			enableTestHTTP(b)
 			_, token, err := b.app.clients.Add("interactive harness")
 			if err != nil {
 				t.Fatal(err)
@@ -355,25 +367,5 @@ func TestClientTokensPersistOnlyAsHashes(t *testing.T) {
 		if c.TokenHash != "" {
 			t.Fatal("hash exposed in UI")
 		}
-	}
-}
-
-func TestQuitLocksAndShutsDown(t *testing.T) {
-	b := setupHTTP(t)
-	b.seed()
-	stopped, lockedAtShutdown := false, false
-	b.app.Shutdown = func() {
-		lockedAtShutdown = b.app.Vault.Locked()
-		stopped = true
-	}
-	if code, _ := b.request("POST", "/api/app/quit", map[string]any{"confirmed": false}, b.csrf); code != 400 || stopped || b.app.Vault.Locked() {
-		t.Fatalf("unconfirmed quit should fail without locking or stopping: code=%d stopped=%v locked=%v", code, stopped, b.app.Vault.Locked())
-	}
-	code, body := b.request("POST", "/api/app/quit", map[string]any{"confirmed": true}, b.csrf)
-	var out struct {
-		OK bool `json:"ok"`
-	}
-	if code != 200 || json.Unmarshal(body, &out) != nil || !out.OK || !stopped || !lockedAtShutdown {
-		t.Fatalf("confirmed quit should lock before shutdown and return ok: code=%d body=%s stopped=%v lockedAtShutdown=%v", code, body, stopped, lockedAtShutdown)
 	}
 }

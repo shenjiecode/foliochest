@@ -68,19 +68,15 @@ func TestManagementHTTPRequiresHumanSessionAndCSRF(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestUpgradeLegacyHTTPAndRevokeEnrollment(t *testing.T) {
+func TestUpgradeLegacyHTTPAndLock(t *testing.T) {
 	root := copyFixture(t, "testdata/v1")
 	b := setupSelectionHTTP(t, root, t.TempDir())
-	credentials := &memoryCredentials{values: map[string][]byte{}}
-	b.app.device.credentials = credentials
-	b.app.device.startup = &memoryStartup{}
 	if code, data := b.request("POST", "/api/vault/unlock", map[string]string{"password": "synthetic-test-password"}, b.csrf); code != 200 {
 		t.Fatal(code, string(data))
 	}
 	if b.app.Vault.Status().Format != 1 {
 		t.Fatal("fixture not format 1")
 	}
-	enrollBrowser(b, true)
 	request, err := b.app.Access.Read("client", "Synthetic", []vault.ReadSpec{{Key: "legacy/synthetic", IncludeValue: true}})
 	if err != nil {
 		t.Fatal(err)
@@ -92,19 +88,10 @@ func TestUpgradeLegacyHTTPAndRevokeEnrollment(t *testing.T) {
 	if code, _ := b.request("POST", "/api/vault/upgrade", body, b.csrf); code == 200 {
 		t.Fatal("bad password upgraded")
 	}
-	if !b.app.device.record.Enabled {
-		t.Fatal("bad password disabled enrollment")
-	}
 	body["password"] = "synthetic-test-password"
 	code, data := b.request("POST", "/api/vault/upgrade", body, b.csrf)
-	if code != 200 || !b.app.Vault.Locked() || b.app.device.record.Enabled || b.app.device.record.BrowserHash != "" {
-		t.Fatal("upgrade did not lock/revoke", code, string(data))
-	}
-	credentials.mu.Lock()
-	remaining := len(credentials.values)
-	credentials.mu.Unlock()
-	if remaining != 0 {
-		t.Fatal("old credentials not deleted")
+	if code != 200 || !b.app.Vault.Locked() {
+		t.Fatal("upgrade did not lock", code, string(data))
 	}
 	if result, err := b.app.Access.Result("client", request.RequestID); err == nil || len(result.Reads) > 0 {
 		t.Fatal("upgrade retained approved buffer", err)

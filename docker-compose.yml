@@ -1,0 +1,17 @@
+services:
+  foliochest:
+    build: .
+    container_name: foliochest
+    restart: unless-stopped
+    environment:
+      # 替换为你的公网 HTTPS 域名（用于 OAuth 2.1 发现与飞书互动卡片回调）
+      FOLIOCHEST_PUBLIC_URL: "https://vault.example.com"
+      FOLIOCHEST_LISTEN: "0.0.0.0:7463"
+      FOLIOCHEST_DATA_DIR: "/data/config"
+      FOLIOCHEST_VAULT: "/data/vault"
+      TZ: "Asia/Shanghai"
+    ports:
+      - "127.0.0.1:7463:7463"
+    volumes:
+      - ./data/config:/data/config
+      - ./data/vault:/data/vault

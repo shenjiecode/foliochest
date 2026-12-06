@@ -36,11 +36,3 @@ func TestSeparateDirectories(t *testing.T) {
 		}
 	}
 }
-func TestStartupRejectsUnsafeArguments(t *testing.T) {
-	for _, path := range []string{"relative", "/tmp/go-build123/b001/exe/keyfolio", "/tmp/line\nbreak", "/tmp/nul\x00byte"} {
-		startup := &NativeStartup{DeviceDir: t.TempDir(), Executable: path, Address: "127.0.0.1:7463"}
-		if _, err := startup.args(); err == nil {
-			t.Fatalf("unsafe path accepted %q", path)
-		}
-	}
-}

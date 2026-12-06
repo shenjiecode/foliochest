@@ -4,15 +4,12 @@ import { createRoot } from "react-dom/client";
 import { ClientContext } from "../src/lib/hooks";
 import { SessionClient } from "../src/lib/client";
 import { ConfirmProvider } from "../src/components/forms";
-import { ExitContext } from "../src/components/exit-app";
-import { DeviceSettings } from "../src/features/settings-device";
 import { Settings } from "../src/features/settings";
-import { UpdateSettings } from "../src/features/settings-update";
-import { MCPSettings } from "../src/features/settings-mcp";
+import { FeishuSettingsView } from "../src/features/settings-feishu";
 import { GroupManagement } from "../src/features/management";
 import { validatePassword } from "../src/features/unlock";
 import { state, json } from "./fixtures";
-import type { Device, Group } from "../src/lib/types";
+import type { FeishuSettings, Group } from "../src/lib/types";
 
 assert.throws(() => validatePassword("short", "short"), /至少/);
 validatePassword("字".repeat(12), "字".repeat(12));
@@ -21,8 +18,10 @@ assert.throws(
   /1024/,
 );
 assert.throws(() => validatePassword("a".repeat(12), "b".repeat(12)), /不一致/);
+
 const host = document.getElementById("app")!,
   root = createRoot(host);
+
 function find(name: string): HTMLButtonElement {
   const button = [
     ...document.querySelectorAll<HTMLButtonElement>("button"),
@@ -58,152 +57,77 @@ async function submit(selector: string) {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
 }
-let device: Device = {
-  auto_unlock: true,
-  matches_vault: true,
-  remembered_browser: true,
-  cleanup_pending: false,
-  provider: "Synthetic credentials",
-  startup: { supported: true, enabled: false, current: true },
-  startup_error: "",
-  notice: "",
-};
-let readCount = 0,
-  action: any;
-const client = new SessionClient(async (path, options) => {
-  if (path === "/api/state") return json(state);
-  if (path === "/api/device") {
-    readCount++;
-    return json(device);
-  }
-  if (path === "/api/device/unlock") {
-    action = JSON.parse(String(options?.body));
-    device = {
-      ...device,
-      auto_unlock: false,
-      remembered_browser: false,
-      cleanup_pending: true,
-    };
-    return json({ error: "SYNTHETIC_CREDENTIAL_FAILURE" }, 500);
-  }
-  throw new Error("Unexpected device route " + path);
-});
+
 try {
-  await client.refresh();
+  // 1. Feishu settings form: saves config, preserves masked secrets, and triggers test card.
+  let savedFeishu: any = null;
+  let testSent = 0;
+  let feishuState: FeishuSettings = {
+    enabled: false,
+    app_id: "",
+    app_secret_set: false,
+    receive_id_type: "open_id",
+    receive_id: "",
+    verification_token_set: false,
+    encrypt_key_set: false,
+    base_url: "https://open.feishu.cn",
+    callback_url: "https://vault.example.com/api/webhooks/feishu",
+  };
+  const feishuClient = new SessionClient(async (path, options) => {
+    if (path === "/api/state") return json(state);
+    if (path === "/api/feishu/settings") {
+      if (options?.method === "POST") {
+        savedFeishu = JSON.parse(String(options.body));
+        feishuState = {
+          ...feishuState,
+          enabled: savedFeishu.enabled,
+          app_id: savedFeishu.app_id,
+          receive_id: savedFeishu.receive_id,
+          app_secret_set: true,
+          verification_token_set: true,
+        };
+        return json(feishuState);
+      }
+      return json(feishuState);
+    }
+    if (path === "/api/feishu/test") {
+      testSent++;
+      return json({ ok: true });
+    }
+    throw new Error("Unexpected feishu route " + path);
+  });
+  await feishuClient.refresh();
   await act(async () =>
     root.render(
-      <ClientContext value={client}>
+      <ClientContext value={feishuClient}>
         <ConfirmProvider>
-          <DeviceSettings />
+          <FeishuSettingsView />
         </ConfirmProvider>
       </ClientContext>,
     ),
   );
-  await fill("#device-password", "synthetic-device-password");
-  await submit("form:has(#device-password)");
-  assert.equal(action.enabled, true);
-  assert.equal(action.password, "synthetic-device-password");
-  assert.equal(readCount, 2);
   assert.ok(
-    document.body.textContent?.includes("SYNTHETIC_CREDENTIAL_FAILURE"),
+    document.body.textContent?.includes(
+      "https://vault.example.com/api/webhooks/feishu",
+    ),
   );
-  assert.equal(find("自动解锁").getAttribute("aria-checked"), "false");
-  assert.equal(document.querySelector("#device-password"), null);
-  assert.ok(find("重试清理旧凭据"));
-  assert.equal(find("保存设备授权").disabled, false);
-  // Update checks are explicit, never triggered by mounting the settings page.
-  let checks = 0;
-  const updateClient = new SessionClient(async (path, options) => {
-    if (path === "/api/state") return json(state);
-    if (path === "/api/app/check-update") {
-      checks++;
-      assert.deepEqual(JSON.parse(String(options?.body)), { confirmed: true });
-      if (checks > 1) return json({ error: "GitHub 请求受限" }, 502);
-      return json({ latest: "0.6.3", status: "available", url: "https://github.com/shenjiecode/foliochest/releases/tag/v0.6.3" });
-    }
-    throw new Error("Unexpected update route");
-  });
-  await updateClient.refresh();
-  await act(async () => root.render(
-    <ClientContext value={updateClient}><UpdateSettings version="0.6.2" /></ClientContext>,
-  ));
-  assert.equal(checks, 0);
-  await click(find("检查更新"));
-  assert.equal(checks, 1);
-  assert.ok(document.body.textContent?.includes("发现新版本 0.6.3"));
-  assert.equal(document.querySelector("a")?.getAttribute("href"), "https://github.com/shenjiecode/foliochest/releases/tag/v0.6.3");
-  assert.equal(document.querySelector("a")?.getAttribute("rel"), "noopener noreferrer");
-  await click(find("检查更新"));
-  assert.ok(document.body.textContent?.includes("GitHub 请求受限"));
-  assert.equal(document.querySelector("a")?.getAttribute("href"), "https://github.com/shenjiecode/foliochest/releases/latest");
-  // Download and installer handoff each require a separate human confirmation.
-  let downloads = 0, installs = 0, exitMessage = "";
-  const guidedClient = new SessionClient(async (path, options) => {
-    if (path === "/api/state") return json(state);
-    const body = JSON.parse(String(options?.body));
-    assert.equal(body.confirmed, true);
-    if (path === "/api/app/check-update") return json({ latest: "0.6.3", status: "available", url: "https://github.com/shenjiecode/foliochest/releases/tag/v0.6.3", installer: "synthetic.rpm", size: 1024, notes: "Synthetic release notes" });
-    if (path === "/api/app/download-update") {
-      downloads++;
-      assert.equal(body.version, "0.6.3");
-      return json({ id: "synthetic-ready", version: "0.6.3", name: "synthetic.rpm", size: 1024, path: "/synthetic/update.rpm" });
-    }
-    if (path === "/api/app/install-update") {
-      installs++;
-      assert.equal(body.id, "synthetic-ready");
-      return json({ ok: true });
-    }
-    throw new Error("Unexpected update route " + path);
-  });
-  await guidedClient.refresh();
-  await act(async () => root.render(
-    <ClientContext value={guidedClient}><ConfirmProvider><ExitContext value={(message) => { exitMessage = message || ""; }}><UpdateSettings key="guided" version="0.6.2" /></ExitContext></ConfirmProvider></ClientContext>,
-  ));
-  assert.equal(downloads, 0);
-  await click(find("检查更新"));
-  await click(find("下载安装包"));
-  await click(find("取消"));
-  assert.equal(downloads, 0);
-  await click(find("下载安装包"));
-  await click(find("下载并校验"));
-  assert.equal(downloads, 1);
-  assert.equal(installs, 0);
-  assert.ok(document.body.textContent?.includes("通过 SHA-256 校验"));
-  await click(find("退出并更新"));
-  await click(find("取消"));
-  assert.equal(installs, 0);
-  await click(find("退出并更新"));
-  // The confirmation and underlying trigger share a label; choose the dialog action.
-  const installerConfirmation = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "退出并更新")!;
-  await click(installerConfirmation);
-  assert.equal(installs, 1);
-  assert.ok(exitMessage.includes("已启动系统安装器"));
-  assert.ok(exitMessage.includes("/synthetic/update.rpm"));
-  // Default stdio does not fetch or expose HTTP credentials.
-  let modeBody: any;
-  const modeClient = new SessionClient(async (path, options) => {
-    if (path === "/api/state") return json(state);
-    if (path === "/api/mcp/settings") {
-      if (options?.method === "POST") {
-        modeBody = JSON.parse(String(options.body));
-        return json({});
-      }
-      return json({ mode: "stdio", command: "/synthetic/foliochest", args: ["mcp", "--device-dir", "/synthetic/device"], url: "http://127.0.0.1:7463/mcp" });
-    }
-    throw new Error("stdio must not fetch HTTP client credentials: " + path);
-  });
-  await modeClient.refresh();
-  await act(async () => root.render(
-    <ClientContext value={modeClient}><ConfirmProvider><MCPSettings /></ConfirmProvider></ClientContext>,
-  ));
-  assert.ok(document.body.textContent?.includes("复制 stdio 配置"));
-  assert.equal(document.querySelector("#client-name"), null);
-  assert.equal(modeBody, undefined);
-  await click(find("HTTP（高级）"));
-  assert.equal(modeBody, undefined);
-  await click(find("确认"));
-  assert.deepEqual(modeBody, { mode: "http", confirmed: true });
-  // Changing the source props after opening does not change the reviewed members.
+  await click(find("启用飞书互动卡片审批"));
+  await fill("#feishu-app-id", "cli_demo");
+  await fill("#feishu-app-secret", "sec_demo");
+  await fill("#feishu-receive-id", "ou_demo");
+  await fill("#feishu-verify-token", "tok_demo");
+  await submit("form:has(#feishu-app-id)");
+  assert.equal(savedFeishu.enabled, true);
+  assert.equal(savedFeishu.app_id, "cli_demo");
+  assert.equal(savedFeishu.app_secret, "sec_demo");
+  assert.equal(
+    document.querySelector<HTMLInputElement>("#feishu-app-secret")?.value,
+    "",
+  );
+  await click(find("发送测试卡片"));
+  assert.equal(testSent, 1);
+
+  // 2. Changing the source props after opening does not change the reviewed group members.
   const source: Group = {
     name: "工作",
     count: 1,
@@ -256,7 +180,8 @@ try {
   await click(find("确认"));
   assert.deepEqual(groupBody.expected, source.members);
   assert.equal(groupBody.target, "新组");
-  // Explicit upgrade must include target format and human confirmation.
+
+  // 3. Explicit format upgrade requires target_format and confirmation.
   let upgradeBody: any,
     server = { ...state, vault: { ...state.vault, format: 2 } };
   const upgradeClient = new SessionClient(async (path, options) => {
@@ -264,9 +189,9 @@ try {
     if (path === "/api/vault/upgrade") {
       upgradeBody = JSON.parse(String(options?.body));
       server = { ...server, authenticated: false };
-      return json({ warning: "" });
+      return json({ ok: true });
     }
-    throw new Error("Unexpected upgrade route");
+    throw new Error("Unexpected upgrade route " + path);
   });
   await upgradeClient.refresh();
   await act(async () =>
@@ -298,14 +223,10 @@ try {
     confirmed: true,
     target_format: 3,
   });
-  assert.equal(
-    document.querySelector<HTMLInputElement>("#current-password")?.value,
-    "",
-  );
   assert.equal(upgradeClient.getSnapshot().state?.authenticated, false);
 } finally {
   await act(async () => root.unmount());
 }
 console.log(
-  "Device failure readback/password clearing, full reviewed group snapshots and explicit upgrade tests passed.",
+  "Feishu settings, full reviewed group snapshots and explicit upgrade tests passed.",
 );

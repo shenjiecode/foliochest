@@ -10,7 +10,6 @@ import {
 import { Brand, EmptyState, IconButton } from "@/components/common";
 import { ConfirmProvider, ErrorNotice, useConfirm } from "@/components/forms";
 import { SessionClient } from "@/lib/client";
-import { ExitContext, useQuit } from "@/components/exit-app";
 import {
   ClientContext,
   useClient,
@@ -38,27 +37,13 @@ import { Settings } from "@/features/settings";
 import { ApprovalNotice, Approvals } from "@/features/approvals";
 
 export function App({ client }: { client: SessionClient }) {
-  const [exited, setExited] = useState<string | null>(null);
   return (
     <ClientContext value={client}>
-      <ExitContext value={(message) => setExited(message || "可以关闭此页面。")}>
-        {exited ? (
-          <main className="lock-screen">
-            <header className="lock-topbar">
-              <Brand />
-            </header>
-            <div className="lock-center">
-              <h1>资料匣已退出</h1>
-              <p className="path-value">{exited}</p>
-            </div>
-          </main>
-        ) : (
-          <SessionGate />
-        )}
-      </ExitContext>
+      <SessionGate />
     </ClientContext>
   );
 }
+
 function SessionGate() {
   const client = useClient(),
     snapshot = useSession();
@@ -119,7 +104,7 @@ function SessionGate() {
               <Brand />
             </header>
             <div className="lock-center">
-              <p>{snapshot.error ? "无法连接本机服务" : "正在连接本机服务…"}</p>
+              <p>{snapshot.error ? "无法连接资料匣服务" : "正在连接资料匣服务…"}</p>
               <ErrorNotice message={snapshot.error} />
               {snapshot.error && (
                 <Button onClick={() => void client.refresh()}>重试</Button>
@@ -144,12 +129,14 @@ function SessionGate() {
     </>
   );
 }
+
 type DialogState =
   | { kind: "vault"; action: VaultAction }
   | { kind: "history"; key: string }
   | { kind: "rename" | "delete"; entry: Entry }
   | { kind: "group"; source?: Group }
   | null;
+
 function Workspace({
   state,
   connectionError,
@@ -159,8 +146,7 @@ function Workspace({
 }) {
   const client = useClient(),
     confirm = useConfirm(),
-    task = useTask(),
-    exit = useQuit();
+    task = useTask();
   const [view, setView] = useState<View>(() =>
       location.hash === "#approvals" ? "approvals" : "entries",
     ),
@@ -293,12 +279,6 @@ function Workspace({
       onGo={go}
       onNew={() => createEntry()}
       onLock={lock}
-      onQuit={() =>
-        void guard(() => {
-          setMobile(false);
-          void exit.quit();
-        })
-      }
     >
       {(view === "entries" || view === "trash") && (
         <EntryList
@@ -385,19 +365,19 @@ function Workspace({
               onOpen={() => go("approvals")}
             />
           </div>
-          {(connectionError || catalog.error || task.error || exit.error) && (
+          {(connectionError || catalog.error || task.error) && (
             <div className="workspace-warning">
               <ErrorNotice
-                message={
-                  connectionError || catalog.error || task.error || exit.error
-                }
+                message={connectionError || catalog.error || task.error}
               />
             </div>
           )}
           {approvals.error && view !== "approvals" && (
             <div className="workspace-warning">
               <ErrorNotice message={approvals.error + "（显示上次成功读取的结果）"} />
-              <Button variant="outline" onClick={() => go("approvals")}>查看审批状态</Button>
+              <Button variant="outline" onClick={() => go("approvals")}>
+                查看审批状态
+              </Button>
             </div>
           )}
           {!!state.vault.issues.length && (
@@ -408,12 +388,6 @@ function Workspace({
                   <li key={i}>{issue}</li>
                 ))}
               </ul>
-            </details>
-          )}
-          {state.system.enabled && !state.system.available && (
-            <details className="workspace-warning">
-              <summary>系统锁定监测不可用</summary>
-              <p>{state.system.message}</p>
             </details>
           )}
           {(view === "entries" || view === "trash") && (
@@ -484,7 +458,10 @@ function Workspace({
               requests={approvals.requests}
               loading={approvals.loading}
               error={approvals.error}
-              onRefresh={() => { approvals.refresh(); refresh(); }}
+              onRefresh={() => {
+                approvals.refresh();
+                refresh();
+              }}
               onBack={() => go("entries")}
             />
           )}

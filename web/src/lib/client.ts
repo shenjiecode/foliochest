@@ -85,7 +85,7 @@ export class SessionClient {
         typeof state.authenticated !== "boolean" ||
         !state.vault
       )
-        throw new Error("无法读取资料库状态，请确认本机服务仍在运行");
+        throw new Error("无法读取资料库状态，请确认资料匣服务仍在运行");
       const before = this.snapshot.state;
       const changed =
         !!before &&
@@ -145,7 +145,7 @@ export class SessionClient {
       });
     } catch {
       this.assert(epoch);
-      throw new Error("无法连接本机服务，请确认资料匣正在运行。");
+      throw new Error("无法连接资料匣服务，请确认服务正在运行。");
     }
     this.assert(epoch);
     if (!response.ok) {

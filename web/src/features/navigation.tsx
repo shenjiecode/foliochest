@@ -4,7 +4,6 @@ import {
   Layers3,
   LockKeyhole,
   Plus,
-  Power,
   Settings2,
   Trash2,
 } from "lucide-react";
@@ -22,7 +21,6 @@ export function Sidebar({
   notice,
   onGo,
   onLock,
-  onQuit,
   onNew,
 }: {
   directory: string;
@@ -33,7 +31,6 @@ export function Sidebar({
   notice?: ReactNode;
   onGo: (view: View) => void;
   onLock: () => void;
-  onQuit: () => void;
   onNew: () => void;
 }) {
   return (
@@ -89,16 +86,10 @@ export function Sidebar({
           <Settings2 />
           <span>设置</span>
         </button>
-        <div className="sidebar-session-actions">
-          <button className="nav-item" aria-label="锁定资料库" onClick={onLock}>
-            <LockKeyhole />
-            <span>锁定</span>
-          </button>
-          <button className="nav-item" aria-label="退出资料匣" onClick={onQuit}>
-            <Power />
-            <span>退出</span>
-          </button>
-        </div>
+        <button className="nav-item" aria-label="锁定资料库" onClick={onLock}>
+          <LockKeyhole />
+          <span>锁定</span>
+        </button>
       </nav>
     </aside>
   );

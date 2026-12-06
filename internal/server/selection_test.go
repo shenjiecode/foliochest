@@ -1,19 +1,16 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
-	"github.com/shenjiecode/keyfolio/internal/platform"
 	"github.com/shenjiecode/keyfolio/internal/vault"
 )
 
@@ -127,7 +124,7 @@ func TestCreationAndSelectionCannotHijackAnotherBrowser(t *testing.T) {
 	_ = json.Unmarshal(data, &state)
 	other.csrf = state.CSRF
 	target := filepath.Join(t.TempDir(), "new")
-	for _, path := range []string{"/api/vault/create", "/api/vault/select", "/api/directory/pick"} {
+	for _, path := range []string{"/api/vault/create", "/api/vault/select"} {
 		code, _ := other.request("POST", path, map[string]string{"directory": target, "password": "synthetic-test-password"}, other.csrf)
 		if code != 401 {
 			t.Fatalf("other browser %s: %d", path, code)
@@ -135,106 +132,5 @@ func TestCreationAndSelectionCannotHijackAnotherBrowser(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatal("unauthorized creation")
-	}
-}
-func TestDirectoryPickerSecurityCancellationAndNoSelectionSideEffects(t *testing.T) {
-	b := setupSelectionHTTP(t, "", t.TempDir())
-	target := t.TempDir()
-	calls := 0
-	b.app.chooseDirectory = func(_ context.Context, initial string) (string, error) {
-		calls++
-		if initial != "" {
-			t.Fatal(initial)
-		}
-		return target, nil
-	}
-	for _, tc := range []struct {
-		method, csrf string
-		want         int
-	}{{"GET", "", 405}, {"POST", "wrong", 403}} {
-		code, _ := b.request(tc.method, "/api/directory/pick", map[string]string{"directory": ""}, tc.csrf)
-		if code != tc.want {
-			t.Fatalf("method/CSRF: %d", code)
-		}
-	}
-	// Bearer alone is never a human page session.
-	req, _ := http.NewRequest("POST", b.url+"/api/directory/pick", strings.NewReader(`{"directory":""}`))
-	req.Header.Set("Authorization", "Bearer synthetic-token")
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != 401 || calls != 0 {
-		t.Fatal("picker reached without page protection")
-	}
-	for name, value := range map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"} {
-		req, _ := http.NewRequest("POST", b.url+"/api/directory/pick", strings.NewReader(`{"directory":""}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-FolioChest-CSRF", b.csrf)
-		req.Header.Set(name, value)
-		res, err := b.http.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != 403 {
-			t.Fatal(name, res.StatusCode)
-		}
-	}
-	code, data := b.request("POST", "/api/directory/pick", map[string]string{"directory": ""}, b.csrf)
-	var selection struct {
-		Directory string
-		Cancelled bool
-	}
-	_ = json.Unmarshal(data, &selection)
-	if code != 200 || selection.Directory != target || selection.Cancelled || calls != 1 {
-		t.Fatalf("pick %d %s", code, data)
-	}
-	if b.app.Vault.Status().Directory != "" {
-		t.Fatal("picker switched vault")
-	}
-	if _, err := os.Stat(filepath.Join(b.app.deviceDir, "location.json")); !os.IsNotExist(err) {
-		t.Fatal("picker persisted location")
-	}
-	b.app.chooseDirectory = func(context.Context, string) (string, error) { return "", platform.ErrDirectoryCanceled }
-	code, data = b.request("POST", "/api/directory/pick", map[string]string{}, b.csrf)
-	if code != 200 || !strings.Contains(string(data), `"cancelled":true`) {
-		t.Fatalf("cancel %d %s", code, data)
-	}
-	b.app.chooseDirectory = func(context.Context, string) (string, error) { return "", platform.ErrDirectoryUnavailable }
-	if code, _ := b.request("POST", "/api/directory/pick", map[string]string{}, b.csrf); code != 503 {
-		t.Fatal(code)
-	}
-}
-func TestDirectoryPickerSingletonAndLockInvalidation(t *testing.T) {
-	b := setupHTTP(t)
-	entered := make(chan struct{})
-	done := make(chan int, 1)
-	b.app.chooseDirectory = func(ctx context.Context, _ string) (string, error) {
-		close(entered)
-		<-ctx.Done()
-		return "/synthetic/late", nil
-	}
-	go func() { code, _ := b.request("POST", "/api/directory/pick", map[string]string{}, b.csrf); done <- code }()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("picker not entered")
-	}
-	if code, _ := b.request("POST", "/api/directory/pick", map[string]string{}, b.csrf); code != 409 {
-		t.Fatal("duplicate picker", code)
-	}
-	if code, _ := b.request("POST", "/api/vault/lock", map[string]string{}, b.csrf); code != 200 {
-		t.Fatal("picker blocked lock", code)
-	}
-	select {
-	case code := <-done:
-		if code != 409 {
-			t.Fatal("late path accepted", code)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("lock did not close picker")
 	}
 }

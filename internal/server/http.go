@@ -15,8 +15,8 @@ import (
 
 	"github.com/shenjiecode/keyfolio/internal/access"
 	"github.com/shenjiecode/keyfolio/internal/buildinfo"
+	"github.com/shenjiecode/keyfolio/internal/notify/feishu"
 	"github.com/shenjiecode/keyfolio/internal/platform"
-	"github.com/shenjiecode/keyfolio/internal/updater"
 	"github.com/shenjiecode/keyfolio/internal/vault"
 )
 
@@ -26,84 +26,187 @@ type webSession struct {
 	Generation    uint64
 	Expires       time.Time
 }
+
 type Server struct {
-	// Set by the application before serving.
-	LauncherToken   string
-	Shutdown        func()
-	InstallUpdate   func(updater.Package) error
-	preparedUpdate  *preparedUpdate
-	Vault           *vault.Vault
-	Access          *access.Service
-	baseURL         string
-	host            string
-	deviceDir       string
-	clients         *clients
-	mu              sync.Mutex
-	sessions        map[string]*webSession
-	mcpTransport    *mcpTransportState
-	mcpHandlers     map[string]http.Handler
-	static          fs.FS
-	system          *systemState
-	idle            *idleState
-	device          *deviceState
-	maintenance     sync.Mutex
-	groupMu         sync.Mutex
-	picker          sync.Mutex
-	chooseDirectory platform.DirectoryPicker
-	// approvalSlot caps system popups at one at a time; queued requests keep
-	// polling so webpage decisions and cancellations still take effect.
-	approvalSlot   chan struct{}
-	promptApproval platform.ApprovalPrompt
-	singleVaultID  atomic.Value
-	knownVault     atomic.Bool
+	Vault         *vault.Vault
+	Access        *access.Service
+	baseURL       string
+	host          string
+	isHTTPS       bool
+	deviceDir     string
+	clients       *clients
+	oauth         *oauthStore
+	feishu        *feishu.Notifier
+	mu            sync.Mutex
+	sessions      map[string]*webSession
+	mcpHandlers   map[string]http.Handler
+	static        fs.FS
+	idle          *idleState
+	maintenance   sync.Mutex
+	groupMu       sync.Mutex
+	noticeMu      sync.Mutex
+	notice        string
+	lockReason    string
+	singleVaultID atomic.Value
+	knownVault    atomic.Bool
 }
 
-func New(v *vault.Vault, deviceDir, baseURL string, static fs.FS) (*Server, error) {
-	deviceDir, err := platform.Canonical(deviceDir)
+func New(v *vault.Vault, dataDir, baseURL string, static fs.FS) (*Server, error) {
+	dataDir, err := platform.Canonical(dataDir)
 	if err != nil {
 		return nil, err
 	}
 	if directory := v.Status().Directory; directory != "" {
-		if err = platform.SeparateDirectories(directory, deviceDir); err != nil {
+		if err = platform.SeparateDirectories(directory, dataDir); err != nil {
 			return nil, err
 		}
 	}
-	c, err := newClients(deviceDir)
+	c, err := newClients(dataDir)
 	if err != nil {
 		return nil, err
 	}
+	oa, err := newOAuthStore(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	fsNotifier, err := feishu.New(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
 	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("无效的服务访问地址")
+	}
+	idle, err := loadIdle(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	idle, err := loadIdle(deviceDir)
-	if err != nil {
-		return nil, err
+	s := &Server{
+		Vault:       v,
+		Access:      access.New(v, baseURL),
+		baseURL:     baseURL,
+		host:        u.Host,
+		isHTTPS:     strings.EqualFold(u.Scheme, "https"),
+		deviceDir:   dataDir,
+		clients:     c,
+		oauth:       oa,
+		feishu:      fsNotifier,
+		sessions:    map[string]*webSession{},
+		mcpHandlers: map[string]http.Handler{},
+		static:      static,
+		idle:        idle,
 	}
-	device, err := loadDevice(deviceDir, u.Host)
-	if err != nil {
-		return nil, err
-	}
-	s := &Server{chooseDirectory: platform.PickDirectory, approvalSlot: make(chan struct{}, 1), promptApproval: platform.PromptApproval, system: &systemState{heartbeat: time.Now(), now: time.Now}, device: device, idle: idle, Vault: v, Access: access.New(v, baseURL), baseURL: baseURL, host: u.Host, deviceDir: deviceDir, clients: c, sessions: map[string]*webSession{}, mcpHandlers: map[string]http.Handler{}, static: static}
-	s.knownVault.Store(v.Status().Exists || rememberedLocation(v.Status().Directory, deviceDir))
-	if err = s.initMCPTransport(); err != nil {
-		return nil, err
-	}
+	s.Access.SetOnDecide(func(requestID, state string) {
+		s.feishu.UpdateOutcome(requestID, state, s.baseURL+"/#approvals")
+	})
+	s.knownVault.Store(v.Status().Exists || rememberedLocation(v.Status().Directory, dataDir))
 	if err = s.initSingleVault(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
+
+func (s *Server) FeishuNotifier() *feishu.Notifier { return s.feishu }
+
+func (s *Server) setNotice(msg string) {
+	s.noticeMu.Lock()
+	s.notice = msg
+	s.noticeMu.Unlock()
+}
+
+func (s *Server) getNotice() string {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	return s.notice
+}
+
+func (s *Server) setLockReason(msg string) {
+	s.noticeMu.Lock()
+	s.lockReason = msg
+	s.noticeMu.Unlock()
+}
+
+func (s *Server) getLockReason() string {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	return s.lockReason
+}
+
+func sameHost(reqHost, allowedHost string, isHTTPS bool) bool {
+	a := strings.ToLower(strings.TrimSpace(reqHost))
+	b := strings.ToLower(strings.TrimSpace(allowedHost))
+	if a == b {
+		return true
+	}
+	defaultPort := ":80"
+	if isHTTPS {
+		defaultPort = ":443"
+	}
+	return strings.TrimSuffix(a, defaultPort) == strings.TrimSuffix(b, defaultPort)
+}
+
+func (s *Server) unlockPassword(password string) error {
+	if err := s.Vault.UnlockForVault(password, s.boundID()); err != nil {
+		return err
+	}
+	b, err := s.Vault.Binding()
+	if err == nil {
+		err = s.bindID(b.VaultID)
+	}
+	if err != nil {
+		s.Access.Lock()
+		return err
+	}
+	s.setLockReason("")
+	return nil
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", contentSecurityPolicy(""))
-	if r.Host != s.host {
+	if !sameHost(r.Host, s.host, s.isHTTPS) {
 		http.Error(w, "invalid host", http.StatusForbidden)
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != s.baseURL {
+
+	s.ExpireIdle()
+
+	// Protocol, OAuth discovery/token, MCP and Feishu webhook endpoints are invoked by
+	// external clients/servers rather than same-origin browser XHR.
+	switch r.URL.Path {
+	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
+		s.serveProtectedResourceMetadata(w, r)
+		return
+	case "/.well-known/oauth-authorization-server":
+		s.serveAuthServerMetadata(w, r)
+		return
+	case "/oauth/register":
+		s.serveOAuthRegister(w, r)
+		return
+	case "/oauth/token":
+		s.serveOAuthToken(w, r)
+		return
+	case "/api/webhooks/feishu":
+		s.serveFeishuWebhook(w, r)
+		return
+	case "/mcp":
+		s.serveMCP(w, r)
+		return
+	case "/oauth/authorize":
+		if r.Method == http.MethodPost {
+			if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, s.baseURL) {
+				http.Error(w, "invalid origin", http.StatusForbidden)
+				return
+			}
+		}
+		s.serveOAuthAuthorize(w, r)
+		return
+	}
+
+	if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, s.baseURL) {
 		http.Error(w, "invalid origin", http.StatusForbidden)
 		return
 	}
@@ -111,24 +214,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site request denied", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path == "/api/launcher" {
-		if r.Method != "GET" || s.LauncherToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-FolioChest-Launcher")), []byte(s.LauncherToken)) != 1 {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	s.SystemHeartbeat()
-	s.ExpireIdle()
-	if r.URL.Path == "/internal/mcp/stdio" {
-		s.serveStdioBridge(w, r)
-		return
-	}
-	if r.URL.Path == "/mcp" {
-		s.serveMCP(w, r)
-		return
-	}
+
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			http.Error(w, "method not allowed", 405)
@@ -142,22 +228,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.FileServer(http.FS(s.static)).ServeHTTP(w, r)
 		return
 	}
+
 	sessionID, session := s.session(w, r, r.Method == "GET" && r.URL.Path == "/api/state")
 	if session == nil {
 		apiError(w, errors.New("请先打开资料库网页"), http.StatusUnauthorized)
 		return
 	}
-	s.authenticateTrusted(r, sessionID, session)
 	if r.Method != "GET" {
 		csrf := r.Header.Get("X-FolioChest-CSRF")
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || subtle.ConstantTimeCompare([]byte(csrf), []byte(session.CSRF)) != 1 {
 			apiError(w, errors.New("请求校验失败，请刷新网页"), 403)
 			return
 		}
-	}
-	if r.URL.Path == "/api/directory/pick" {
-		s.directoryPicker(w, r, sessionID, session)
-		return
 	}
 	if r.Method != "GET" && r.URL.Path != "/api/activity" && r.URL.Path != "/api/vault/lock" {
 		if !s.maintenance.TryLock() {
@@ -180,35 +262,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status.Entries = 0
 			status.Issues = []string{}
 		}
-		writeJSON(w, map[string]any{"vault": status, "authenticated": authenticated, "csrf": session.CSRF, "version": buildinfo.Version, "device_notice": s.deviceNotice(), "configured": s.hasBoundVault(), "system": s.SystemStatus()})
-	case "/api/app/quit":
-		if !method(w, r, "POST") {
-			return
-		}
-		if !s.Vault.Locked() && !s.authorized(session) {
-			apiError(w, vault.ErrLocked, 401)
-			return
-		}
-		var input struct {
-			Confirmed bool `json:"confirmed"`
-		}
-		if !decode(w, r, &input) {
-			return
-		}
-		if !input.Confirmed {
-			apiError(w, errors.New("请先确认退出"), 400)
-			return
-		}
-		if s.Shutdown == nil {
-			apiError(w, errors.New("当前模式不支持网页退出"), 400)
-			return
-		}
-		s.Access.Lock()
-		writeJSON(w, map[string]bool{"ok": true})
-		if flush, ok := w.(http.Flusher); ok {
-			flush.Flush()
-		}
-		s.Shutdown()
+		writeJSON(w, map[string]any{
+			"vault":                status,
+			"authenticated":        authenticated,
+			"csrf":                 session.CSRF,
+			"version":              buildinfo.Version,
+			"configured":           s.hasBoundVault(),
+			"public_url":           s.baseURL,
+			"notice":               s.getNotice(),
+			"lock_reason":          s.getLockReason(),
+			"inactivity_lock_days": s.inactivityDays(),
+		})
 	case "/api/vault/create", "/api/vault/unlock":
 		if !method(w, r, "POST") {
 			return
@@ -235,13 +299,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
-		if cookie, e := r.Cookie("kf_session"); e == nil {
-			if ss := s.sessions[cookie.Value]; ss != nil {
-				ss.Authenticated = true
-				ss.Generation = s.Vault.Generation()
-			}
+		if ss := s.sessions[sessionID]; ss != nil {
+			ss.Authenticated = true
+			ss.Generation = s.Vault.Generation()
 		}
 		s.mu.Unlock()
+		s.setNotice("")
 		s.activity()
 		writeJSON(w, map[string]bool{"ok": true})
 	case "/api/vault/restore":
@@ -257,7 +320,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.migrateVault(w, r)
 	case "/api/vault/select":
-		s.selectVault(w, r, session)
+		s.selectVault(w, r, sessionID, session)
 	default:
 		if !s.authorized(session) {
 			apiError(w, vault.ErrLocked, 401)
@@ -266,9 +329,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveAuthenticated(w, r)
 	}
 }
+
 func (s *Server) authorized(session *webSession) bool {
 	return session.Authenticated && session.Generation == s.Vault.Generation() && !s.Vault.Locked()
 }
+
 func (s *Server) session(w http.ResponseWriter, r *http.Request, create bool) (string, *webSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -288,33 +353,27 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, create bool) (s
 		return "", nil
 	}
 	id := access.ID()
-	ss := &webSession{CSRF: access.ID(), Expires: now.Add(8 * time.Hour)}
+	ttl := 30 * 24 * time.Hour
+	ss := &webSession{CSRF: access.ID(), Expires: now.Add(ttl)}
 	s.sessions[id] = ss
-	http.SetCookie(w, &http.Cookie{Name: "kf_session", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 60 * 60})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "kf_session",
+		Value:    id,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isHTTPS,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(ttl.Seconds()),
+	})
 	copySession := *ss
 	return id, &copySession
 }
+
 func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/app/download-update" {
-		s.downloadUpdate(w, r)
-		return
-	}
-	if r.URL.Path == "/api/app/install-update" {
-		s.installUpdate(w, r)
-		return
-	}
-	if r.URL.Path == "/api/mcp/settings" {
-		s.mcpSettings(w, r)
-		return
-	}
-	if r.URL.Path == "/api/app/check-update" {
-		s.checkUpdate(w, r)
-		return
-	}
 	if s.serveGroups(w, r) {
-		return
-	}
-	if s.serveDevice(w, r) {
+		if r.Method != "GET" {
+			s.activity()
+		}
 		return
 	}
 	if s.serveMaintenance(w, r) {
@@ -326,6 +385,7 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Access.Lock()
+		s.setLockReason("")
 		writeJSON(w, map[string]bool{"ok": true})
 	case "/api/entries":
 		if !method(w, r, "GET") {
@@ -374,6 +434,7 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 			apiError(w, err, 409)
 			return
 		}
+		s.activity()
 		writeJSON(w, out)
 	case "/api/approvals":
 		if !method(w, r, "GET") {
@@ -395,6 +456,7 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 			apiError(w, err, 409)
 			return
 		}
+		s.activity()
 		writeJSON(w, map[string]bool{"ok": true})
 	case "/api/clients":
 		if !method(w, r, "GET") {
@@ -402,10 +464,6 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, s.clients.All())
 	case "/api/clients/create":
-		if s.mcpMode() != "http" {
-			apiError(w, errors.New("请先明确启用 HTTP MCP"), 409)
-			return
-		}
 		if !method(w, r, "POST") {
 			return
 		}
@@ -420,6 +478,7 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 			apiError(w, err, 400)
 			return
 		}
+		s.activity()
 		writeJSON(w, map[string]any{"client": client, "token": token, "url": s.baseURL + "/mcp"})
 	case "/api/clients/revoke":
 		if !method(w, r, "POST") {
@@ -439,11 +498,67 @@ func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		delete(s.mcpHandlers, in.ID)
 		s.mu.Unlock()
+		s.activity()
+		writeJSON(w, map[string]bool{"ok": true})
+	case "/api/oauth/clients":
+		if !method(w, r, "GET") {
+			return
+		}
+		writeJSON(w, s.oauth.ListClients())
+	case "/api/oauth/clients/revoke":
+		if !method(w, r, "POST") {
+			return
+		}
+		var in struct {
+			ID string `json:"id"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.oauth.RevokeClient(in.ID); err != nil {
+			apiError(w, err, 500)
+			return
+		}
+		cid := "oauth-" + in.ID
+		s.Access.RevokeClient(cid)
+		s.mu.Lock()
+		delete(s.mcpHandlers, cid)
+		s.mu.Unlock()
+		s.activity()
+		writeJSON(w, map[string]bool{"ok": true})
+	case "/api/feishu/settings":
+		if r.Method == http.MethodGet {
+			writeJSON(w, s.feishu.Public(s.baseURL+"/api/webhooks/feishu"))
+			return
+		}
+		if !method(w, r, http.MethodPost) {
+			return
+		}
+		var in feishu.UpdateConfig
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := s.feishu.Save(in); err != nil {
+			apiError(w, err, 400)
+			return
+		}
+		s.activity()
+		writeJSON(w, s.feishu.Public(s.baseURL+"/api/webhooks/feishu"))
+	case "/api/feishu/test":
+		if !method(w, r, http.MethodPost) {
+			return
+		}
+		if err := s.feishu.SendTest(r.Context(), s.baseURL+"/#approvals"); err != nil {
+			apiError(w, err, 400)
+			return
+		}
+		s.activity()
 		writeJSON(w, map[string]bool{"ok": true})
 	default:
 		apiError(w, errors.New("接口不存在"), 404)
 	}
 }
+
 func method(w http.ResponseWriter, r *http.Request, want string) bool {
 	if r.Method != want {
 		w.Header().Set("Allow", want)
