@@ -814,12 +814,7 @@ func (s *Server) serveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 			render(err.Error(), http.StatusUnauthorized)
 			return
 		}
-		s.mu.Lock()
-		if ss := s.sessions[sessionID]; ss != nil {
-			ss.Authenticated = true
-			ss.Generation = s.Vault.Generation()
-		}
-		s.mu.Unlock()
+		s.promoteSession(w, sessionID)
 		session.Authenticated = true
 		session.Generation = s.Vault.Generation()
 		s.activity()

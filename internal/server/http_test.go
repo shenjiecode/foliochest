@@ -369,3 +369,35 @@ func TestClientTokensPersistOnlyAsHashes(t *testing.T) {
 		}
 	}
 }
+
+func TestUnauthenticatedScannersCannotExhaustSessions(t *testing.T) {
+	b := setupHTTP(t)
+	// Simulate 80 distinct unauthenticated bots hitting GET / and GET /api/state.
+	for range 80 {
+		resp, err := http.Get(b.url + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	// Existing authenticated admin session must remain untouched.
+	if code, _ := b.request("GET", "/api/entries", nil, ""); code != 200 {
+		t.Fatalf("authenticated session evicted by bots: status=%d", code)
+	}
+	// A brand-new legitimate mobile browser must still receive a fresh session and 200 on /api/state.
+	jar, _ := cookiejar.New(nil)
+	mobile := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	resp, err := mobile.Get(b.url + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp, err = mobile.Get(b.url + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("new mobile client blocked by scanner sessions: status=%d", resp.StatusCode)
+	}
+}

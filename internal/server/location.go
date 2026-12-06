@@ -144,12 +144,7 @@ func (s *Server) selectVault(w http.ResponseWriter, r *http.Request, sessionID s
 		apiError(w, err, 400)
 		return
 	}
-	s.mu.Lock()
-	if ss, ok := s.sessions[sessionID]; ok {
-		ss.Authenticated = true
-		ss.Generation = s.Vault.Generation()
-	}
-	s.mu.Unlock()
+	s.promoteSession(w, sessionID)
 	s.activity()
 	writeJSON(w, map[string]bool{"ok": true})
 }

@@ -221,7 +221,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			s.session(w, r, true)
+			if r.Method == "GET" {
+				s.session(w, r, true)
+			}
 			s.servePage(w, r)
 			return
 		}
@@ -298,12 +300,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apiError(w, err, 400)
 			return
 		}
-		s.mu.Lock()
-		if ss := s.sessions[sessionID]; ss != nil {
-			ss.Authenticated = true
-			ss.Generation = s.Vault.Generation()
-		}
-		s.mu.Unlock()
+		s.promoteSession(w, sessionID)
 		s.setNotice("")
 		s.activity()
 		writeJSON(w, map[string]bool{"ok": true})
@@ -334,6 +331,35 @@ func (s *Server) authorized(session *webSession) bool {
 	return session.Authenticated && session.Generation == s.Vault.Generation() && !s.Vault.Locked()
 }
 
+const (
+	unauthSessionTTL = 15 * time.Minute
+	authSessionTTL   = 30 * 24 * time.Hour
+)
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, id string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "kf_session",
+		Value:    id,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isHTTPS,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(ttl.Seconds()),
+	})
+}
+
+func (s *Server) promoteSession(w http.ResponseWriter, sessionID string) {
+	now := time.Now()
+	s.mu.Lock()
+	if ss := s.sessions[sessionID]; ss != nil {
+		ss.Authenticated = true
+		ss.Generation = s.Vault.Generation()
+		ss.Expires = now.Add(authSessionTTL)
+	}
+	s.mu.Unlock()
+	s.setSessionCookie(w, sessionID, authSessionTTL)
+}
+
 func (s *Server) session(w http.ResponseWriter, r *http.Request, create bool) (string, *webSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,22 +375,33 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, create bool) (s
 			return cookie.Value, &copySession
 		}
 	}
-	if !create || len(s.sessions) >= 64 {
+	if !create {
 		return "", nil
 	}
+	// Evict the oldest unauthenticated session so public scanners cannot exhaust the table.
+	if len(s.sessions) >= 64 {
+		gen := s.Vault.Generation()
+		var oldestID string
+		var oldestExp time.Time
+		for id, ss := range s.sessions {
+			if ss.Authenticated && ss.Generation == gen && !s.Vault.Locked() {
+				continue
+			}
+			if oldestID == "" || ss.Expires.Before(oldestExp) {
+				oldestID = id
+				oldestExp = ss.Expires
+			}
+		}
+		if oldestID != "" {
+			delete(s.sessions, oldestID)
+		} else {
+			return "", nil
+		}
+	}
 	id := access.ID()
-	ttl := 30 * 24 * time.Hour
-	ss := &webSession{CSRF: access.ID(), Expires: now.Add(ttl)}
+	ss := &webSession{CSRF: access.ID(), Expires: now.Add(unauthSessionTTL)}
 	s.sessions[id] = ss
-	http.SetCookie(w, &http.Cookie{
-		Name:     "kf_session",
-		Value:    id,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.isHTTPS,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(ttl.Seconds()),
-	})
+	s.setSessionCookie(w, id, unauthSessionTTL)
 	copySession := *ss
 	return id, &copySession
 }
