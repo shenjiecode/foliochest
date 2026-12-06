@@ -769,7 +769,7 @@ func (s *Server) serveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	render := func(errMsg string, status int) {
 		nonce := access.ID()
-		w.Header().Set("Content-Security-Policy", contentSecurityPolicy(nonce))
+		w.Header().Set("Content-Security-Policy", oauthContentSecurityPolicy(nonce))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if status != http.StatusOK {
 			w.WriteHeader(status)

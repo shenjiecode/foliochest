@@ -103,6 +103,12 @@ func TestRemoteMCPOAuth21FullFlowAndRevoke(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("GET authorize failed: %v %+v", err, resp)
 	}
+	if got := resp.Header.Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("expected Referrer-Policy same-origin, got %q", got)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); strings.Contains(csp, "form-action") || !strings.Contains(csp, "script-src 'none'") {
+		t.Fatalf("unexpected OAuth authorize CSP: %q", csp)
+	}
 	htmlBytes, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)
