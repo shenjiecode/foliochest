@@ -120,8 +120,19 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) newMCP(client Client) http.Handler {
 	server := s.mcpServer(client)
 	getServer := func(*http.Request) *mcp.Server { return server }
-	legacy := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{SessionTimeout: 15 * time.Minute, MaxRequestBodyBytes: vault.MaxFileBytes})
-	modern := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: vault.MaxFileBytes})
+	// ServeHTTP already validates r.Host against the configured public URL
+	// (sameHost), so disable go-sdk's loopback-only Host check that rejects
+	// reverse-proxied public domains forwarded to a 127.0.0.1 listener.
+	legacy := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		SessionTimeout:             15 * time.Minute,
+		MaxRequestBodyBytes:        vault.MaxFileBytes,
+		DisableLocalhostProtection: true,
+	})
+	modern := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+		Stateless:                  true,
+		MaxRequestBodyBytes:        vault.MaxFileBytes,
+		DisableLocalhostProtection: true,
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("MCP-Protocol-Version") >= "2026-07-28" {
 			modern.ServeHTTP(w, r)

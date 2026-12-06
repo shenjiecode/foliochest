@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -417,3 +418,76 @@ func TestMCPActivityRenewsInactivityLock(t *testing.T) {
 		t.Fatal("expected lock_reason after inactivity auto-lock")
 	}
 }
+
+type hostBearerTransport struct {
+	host  string
+	token string
+}
+
+func (t hostBearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Host = t.host
+	clone.Header.Set("Authorization", "Bearer "+t.token)
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func TestRemoteMCPReverseProxyPublicHostOnLoopback(t *testing.T) {
+	v := vault.New(t.TempDir())
+	if err := v.Init("synthetic-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	desc := "proxy test"
+	val := "secret"
+	if _, err := v.Commit([]vault.Change{{Key: "proxy/entry", Description: &desc, Value: &val}}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(nil)
+	app, err := New(v, t.TempDir(), "https://foliochest.example.com", fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html></html>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = app
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	_, token, err := app.clients.Add("proxied-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mismatched Host is still rejected by Server.ServeHTTP DNS-rebinding check.
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{}`))
+	badReq.Host = "evil.example.com"
+	badReq.Header.Set("Authorization", "Bearer "+token)
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for mismatched Host, got %d", badResp.StatusCode)
+	}
+
+	// Matching configured public Host on a 127.0.0.1 listener must succeed.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "antigravity-proxy", Version: "1"}, nil)
+	session, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   ts.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: hostBearerTransport{host: "foliochest.example.com", token: token}},
+		MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP connect via reverse-proxied public Host failed: %v", err)
+	}
+	defer session.Close()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "discover_entries", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("discover_entries via reverse-proxied public Host failed: %v", err)
+	}
+	disc := toolOutput[discoverResult](t, res)
+	if len(disc.Entries) != 1 || disc.Entries[0].Key != "proxy/entry" {
+		t.Fatalf("unexpected discover result: %+v", disc)
+	}
+}
+
