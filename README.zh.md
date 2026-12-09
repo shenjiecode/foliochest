@@ -10,7 +10,7 @@
 
 `key`、`description` 和可选的单层 `group` 保持明文，供 AI 优先检索判断；`value` 与附件始终使用 AES-256-GCM 加密保存。
 
-> **当前状态**：开发进行中。安全边界见 [docs/BOUNDARIES.md](docs/BOUNDARIES.md) 与 [SECURITY.md](SECURITY.md)，请定期保留独立加密备份。
+> **安全提示**：安全边界与信任模型见 [docs/BOUNDARIES.md](docs/BOUNDARIES.md) 与 [SECURITY.md](SECURITY.md)，请定期保留独立加密备份。
 
 ## 核心特性
 

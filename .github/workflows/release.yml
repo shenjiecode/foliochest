@@ -182,7 +182,9 @@ jobs:
           prerelease=false
           [[ "$VERSION" != *-* ]] || prerelease=true
           cat > /tmp/notes.md <<'NOTES'
-          资料匣 FolioChest __VERSION__ 自动构建资产。安装包当前未做代码签名，SHA-256 仅校验完整性；安装前请核对校验清单，升级前保存草稿并退出旧程序。
+          资料匣 FolioChest __VERSION__ — 自托管单库加密资料库与通用远程 MCP 服务端（支持 Streamable HTTP + OAuth 2.1 / Bearer Token、飞书互动卡片一键审批、AI 草稿创建/删除申请及 Docker 部署）。
+
+          > 本版本起全面切换为自托管服务端架构，推荐通过仓库内 `docker-compose.yml` + Caddy/Nginx 部署，也可使用下方各平台预构建单文件二进制 / 安装包直接运行。安装包当前未做代码签名，SHA-256 仅校验完整性；安装前请核对校验清单。
 
           ## macOS
 
